@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { OrbState } from './components/WebpOrb';
 import { VectorOrb } from './components/VectorOrb';
+import { localTts } from './services/LocalTtsService';
 
 export default function App() {
   // Connection and Settings
@@ -132,10 +133,11 @@ export default function App() {
                   }
                   break;
                 case 'TTS_PROMPT':
-                  if (data.text && 'speechSynthesis' in window) {
-                    const utterance = new SpeechSynthesisUtterance(data.text);
-                    utterance.volume = volume / 100;
-                    window.speechSynthesis.speak(utterance);
+                  if (data.text) {
+                    setActiveState('response');
+                    localTts.speak(data.text, { volume }).then(() => {
+                      setActiveState('idle');
+                    });
                     setLastAction(`TTS: "${data.text.slice(0, 20)}..."`);
                   }
                   break;
