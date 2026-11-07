@@ -5,18 +5,16 @@ import {
   Settings,
   ArrowLeft,
   Server,
-  Lock,
-  Unlock,
   CornerDownLeft,
   XOctagon,
-  RotateCcw,
   Volume2,
   Check,
   Radio,
-  Wifi,
-  WifiOff,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Trash2
 } from 'lucide-react';
+import { OrbState } from './components/WebpOrb';
+import { VectorOrb } from './components/VectorOrb';
 
 export default function App() {
   // Connection and Settings
@@ -25,21 +23,36 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [connected, setConnected] = useState(false);
 
-  // Daemon-controlled Mode and Client Status
-  const [mode, setMode] = useState<'remote' | 'compute'>('remote');
+  // Client Status & Target
   const [clientEnabled, setClientEnabled] = useState(true);
-  const [status, setStatus] = useState<'idle' | 'recording' | 'transcribing' | 'speaking'>('idle');
+  const [target, setTarget] = useState<string>('window');
+
+  // Save Settings
+  const saveHostSettings = (host: string, port: string) => {
+    setDaemonHost(host);
+    setDaemonPort(port);
+    localStorage.setItem('voicy_host', host);
+    localStorage.setItem('voicy_port', port);
+  };
+
+  // State Machine
+  const [activeState, setActiveState] = useState<OrbState>('idle');
 
   // Mic and Gesture State
   const [isRecording, setIsRecording] = useState(false);
-  const [isLocked, setIsLocked] = useState(false);
-  const [dragProgress, setDragProgress] = useState(0); // 0 to 1 for visual lock zone
+  const [dragDownY, setDragDownY] = useState(0);
+  const [isDiscarding, setIsDiscarding] = useState(false);
   const touchStartYRef = useRef<number | null>(null);
+  const isRecordingRef = useRef(false);
+
+  useEffect(() => {
+    isRecordingRef.current = isRecording;
+  }, [isRecording]);
 
   // Transcript Display
   const [liveText, setLiveText] = useState('');
   const [transcriptHistory, setTranscriptHistory] = useState<string[]>([]);
-  const [lastAction, setLastAction] = useState('Connected to Voicy Daemon');
+  const [lastAction, setLastAction] = useState('Voicy Ready');
   const [activeVoice, setActiveVoice] = useState('Alba');
   const [volume, setVolume] = useState(100);
 
@@ -51,12 +64,13 @@ export default function App() {
 
   const favoriteVoices = ['Alba', 'Noa', 'Aldo', 'Teddy', 'Spencer', 'Alfie', 'Edwin', 'Hugh', 'Toby'];
 
-  // Save Settings
-  const saveHostSettings = (host: string, port: string) => {
-    setDaemonHost(host);
-    setDaemonPort(port);
-    localStorage.setItem('voicy_host', host);
-    localStorage.setItem('voicy_port', port);
+  // Sound effects
+  const playSound = (src: string) => {
+    try {
+      const audio = new Audio(src);
+      audio.volume = Math.max(0.1, Math.min(1.0, volume / 100));
+      audio.play().catch(() => {});
+    } catch {}
   };
 
   // WebSocket Connection Management
@@ -73,7 +87,7 @@ export default function App() {
 
         ws.onopen = () => {
           setConnected(true);
-          setLastAction('WebSocket bridge active');
+          setLastAction('WebSocket active');
         };
 
         ws.onmessage = (event) => {
@@ -84,18 +98,24 @@ export default function App() {
                 case 'CLIENT_STATUS':
                   setClientEnabled(Boolean(data.enabled));
                   if (!data.enabled) {
-                    setLastAction('Client disabled by daemon command');
-                  }
-                  break;
-                case 'MODE_CHANGE':
-                  if (data.mode === 'compute' || data.mode === 'remote') {
-                    setMode(data.mode);
-                    setLastAction(`Mode updated by daemon: ${data.mode.toUpperCase()}`);
+                    setLastAction('Client disabled by daemon');
                   }
                   break;
                 case 'STATUS_UPDATE':
                   if (data.state) {
-                    setStatus(data.state);
+                    const st = (data.state as string).toLowerCase();
+                    if (st === 'recording') setActiveState('listening');
+                    else if (st === 'transcribing' || st === 'typing') setActiveState('transcribing');
+                    else if (st === 'speaking') setActiveState('response');
+                    else setActiveState('idle');
+                  }
+                  if (data.target !== undefined) {
+                    setTarget(data.target);
+                  }
+                  break;
+                case 'TARGET_UPDATE':
+                  if (data.target !== undefined) {
+                    setTarget(data.target);
                   }
                   break;
                 case 'PARTIAL_TEXT':
@@ -107,7 +127,8 @@ export default function App() {
                   if (data.text) {
                     setLiveText('');
                     setTranscriptHistory((prev) => [data.text, ...prev.slice(0, 19)]);
-                    setLastAction(`Committed: "${data.text.slice(0, 30)}..."`);
+                    setLastAction(`Committed: "${data.text.slice(0, 25)}..."`);
+                    playSound('/sounds/delivered.mp3');
                   }
                   break;
                 case 'TTS_PROMPT':
@@ -115,11 +136,11 @@ export default function App() {
                     const utterance = new SpeechSynthesisUtterance(data.text);
                     utterance.volume = volume / 100;
                     window.speechSynthesis.speak(utterance);
-                    setLastAction(`TTS: "${data.text.slice(0, 25)}..."`);
+                    setLastAction(`TTS: "${data.text.slice(0, 20)}..."`);
                   }
                   break;
                 case 'ERROR':
-                  setLastAction(`Daemon Error: ${data.message || 'unknown'}`);
+                  setLastAction(`Error: ${data.message || 'unknown'}`);
                   break;
                 default:
                   break;
@@ -132,7 +153,7 @@ export default function App() {
 
         ws.onclose = () => {
           setConnected(false);
-          setLastAction('Disconnected from daemon. Reconnecting...');
+          setLastAction('Reconnecting...');
           reconnectTimeout = setTimeout(connectWs, 2000);
         };
 
@@ -154,7 +175,7 @@ export default function App() {
     };
   }, [daemonHost, daemonPort, volume]);
 
-  // Client-Side Audio Capture & Arithmetic VAD
+  // Audio capture
   const startAudioCapture = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -168,7 +189,9 @@ export default function App() {
       });
       audioStreamRef.current = stream;
 
-      const AudioContextClass = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioContextClass =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioContextClass({ sampleRate: 16000 });
       audioContextRef.current = ctx;
 
@@ -176,11 +199,8 @@ export default function App() {
       const processor = ctx.createScriptProcessor(4096, 1, 1);
       processorNodeRef.current = processor;
 
-      // 480-sample frames for 30ms arithmetic VAD
       const FRAME_SIZE = 480;
       let frameAcc: number[] = [];
-      const silenceThreshold = 0.015;
-      let trailingSilence = 0;
 
       processor.onaudioprocess = (e) => {
         const inputData = e.inputBuffer.getChannelData(0);
@@ -189,31 +209,16 @@ export default function App() {
           frameAcc.push(inputData[i]);
 
           if (frameAcc.length === FRAME_SIZE) {
-            // Arithmetic RMS calculation: sqrt(sum(s^2) / N)
-            let sumSq = 0;
-            for (let j = 0; j < FRAME_SIZE; j++) {
-              sumSq += frameAcc[j] * frameAcc[j];
-            }
-            const rms = Math.sqrt(sumSq / FRAME_SIZE);
-
-            if (rms >= silenceThreshold) {
-              trailingSilence = 0;
-            } else {
-              trailingSilence += 1;
-            }
-
-            // Stream PCM audio chunk over WebSocket if open
             if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
               const pcm16 = new Int16Array(FRAME_SIZE);
               for (let j = 0; j < FRAME_SIZE; j++) {
                 pcm16[j] = Math.max(-32768, Math.min(32767, Math.floor(frameAcc[j] * 32767)));
               }
               const packet = new Uint8Array(1 + pcm16.byteLength);
-              packet[0] = 0x02; // Upstream 16kHz PCM opcode
+              packet[0] = 0x02;
               new Uint8Array(packet.buffer, 1).set(new Uint8Array(pcm16.buffer));
               wsRef.current.send(packet);
             }
-
             frameAcc = [];
           }
         }
@@ -222,7 +227,7 @@ export default function App() {
       source.connect(processor);
       processor.connect(ctx.destination);
     } catch (err) {
-      setLastAction(`Microphone access error: ${err}`);
+      setLastAction(`Mic access error: ${err}`);
     }
   };
 
@@ -241,15 +246,15 @@ export default function App() {
     }
   };
 
-  // Recording Controls
   const startRecording = () => {
     if (!clientEnabled) {
-      setLastAction('Cannot record: Client disabled by daemon');
+      setLastAction('Client disabled by daemon');
       return;
     }
+    playSound('/sounds/agentPop.mp3');
     setIsRecording(true);
-    setStatus('recording');
-    setLastAction('Listening via phone microphone...');
+    setActiveState('listening');
+    setLastAction('Listening');
 
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'RECORD_START' }));
@@ -258,12 +263,11 @@ export default function App() {
   };
 
   const stopRecording = () => {
-    if (!isRecording) return;
     setIsRecording(false);
-    setIsLocked(false);
-    setDragProgress(0);
-    setStatus('transcribing');
-    setLastAction('Finalizing dictation and transcribing...');
+    setDragDownY(0);
+    setActiveState('transcribing');
+    setLastAction('Transcribing');
+    playSound('/sounds/delivered.mp3');
 
     stopAudioCapture();
 
@@ -272,66 +276,54 @@ export default function App() {
     }
   };
 
-  const cancelRecording = () => {
-    if (!isRecording) return;
-    setIsRecording(false);
-    setIsLocked(false);
-    setDragProgress(0);
-    setStatus('idle');
-    setLiveText('');
-    setLastAction('Recording discarded (RECORD_CANCEL)');
+  const discardRecording = () => {
+    setIsDiscarding(true);
+    playSound('/sounds/discard.mp3');
+    setTimeout(() => {
+      setIsRecording(false);
+      setIsDiscarding(false);
+      setDragDownY(0);
+      setActiveState('idle');
+      setLiveText('');
+      setLastAction('Discarded');
 
-    stopAudioCapture();
+      stopAudioCapture();
 
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'RECORD_CANCEL' }));
-    }
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'RECORD_CANCEL' }));
+      }
+    }, 280);
   };
 
-  // Touch Gesture Handling for Bottom-Center Mic Button (Push-to-Talk + Swipe-Up Lock)
-  const handleTouchStart = (e: React.TouchEvent) => {
-    touchStartYRef.current = e.touches[0].clientY;
-    if (!isLocked) {
+  // Toggle Mic Handler
+  const toggleRecording = () => {
+    if (isRecordingRef.current) {
+      stopRecording();
+    } else {
       startRecording();
     }
   };
 
-  const handleTouchMove = (e: React.TouchEvent) => {
-    if (touchStartYRef.current === null) return;
-    const currentY = e.touches[0].clientY;
-    const deltaY = touchStartYRef.current - currentY; // Upward drag is positive
-    const progress = Math.min(1, Math.max(0, deltaY / 65));
-    setDragProgress(progress);
+  // Touch handlers for swipe down discard
+  const handleTouchStart = (e: React.TouchEvent) => {
+    touchStartYRef.current = e.touches[0].clientY;
+  };
 
-    if (deltaY > 60 && !isLocked) {
-      setIsLocked(true);
-      setLastAction('Listening mode locked on');
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (touchStartYRef.current === null || !isRecordingRef.current) return;
+    const deltaY = e.touches[0].clientY - touchStartYRef.current;
+    if (deltaY > 0) {
+      setDragDownY(deltaY);
+      if (deltaY > 90) {
+        touchStartYRef.current = null;
+        discardRecording();
+      }
     }
   };
 
   const handleTouchEnd = () => {
     touchStartYRef.current = null;
-    setDragProgress(0);
-    // If locked into continuous listening, do NOT stop recording on touch release
-    if (!isLocked) {
-      stopRecording();
-    }
-  };
-
-  // Mouse fallback for desktop testing
-  const handleMouseDown = () => {
-    if (!isLocked) {
-      startRecording();
-    } else {
-      // Tap while locked stops recording
-      stopRecording();
-    }
-  };
-
-  const handleMouseUp = () => {
-    if (!isLocked) {
-      stopRecording();
-    }
+    setDragDownY(0);
   };
 
   // Remote Virtual Keys
@@ -339,37 +331,41 @@ export default function App() {
     if (!clientEnabled) return;
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'KEY_PRESS', key }));
-      setLastAction(`Executed remote key: ${label}`);
-    } else {
-      setLastAction(`Failed: Not connected to daemon`);
+      setLastAction(`Key: ${label}`);
     }
   };
 
   return (
-    <div className="flex flex-col h-screen w-screen bg-black text-white select-none overflow-hidden justify-between">
+    <div className="flex flex-col h-[100dvh] w-screen bg-black text-white select-none overflow-hidden justify-between pt-[max(env(safe-area-inset-top,0px),12px)] pb-[max(env(safe-area-inset-bottom,0px),28px)]">
       {/* Top Header */}
-      <header className="pt-10 pb-3 px-6 border-b border-zinc-900 bg-black/95 backdrop-blur z-30">
+      <header className="pt-3 pb-3 px-5 border-b border-zinc-900 bg-black/95 backdrop-blur z-30">
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="relative flex items-center justify-center">
-              <div className={`w-2.5 h-2.5 rounded-full ${connected ? 'bg-red-500 animate-pulse' : 'bg-zinc-700'}`} />
-            </div>
-            <span className="font-black tracking-wider text-sm uppercase text-red-500">
-              VOICY<span className="text-zinc-600 font-normal ml-1">CLIENT</span>
+          {/* Left: Brand Dot (Green/Red) & Spaced Logo */}
+          <div className="flex items-center gap-2">
+            <div
+              className={`w-2.5 h-2.5 rounded-full transition-colors ${
+                connected
+                  ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.7)]'
+                  : 'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.7)]'
+              }`}
+            />
+            <span className="font-black tracking-wider text-xs uppercase text-red-500">
+              VOICY <span className="text-zinc-600 font-normal">CLIENT</span>
             </span>
           </div>
 
+          {/* Right: Target Badge & Settings Button */}
           <div className="flex items-center gap-2">
-            {/* Mode Indicator Badge (Daemon Controlled) */}
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-zinc-950 border border-zinc-800 text-[11px] font-mono text-zinc-300">
-              <Radio size={11} className={mode === 'remote' ? 'text-red-500' : 'text-blue-400'} />
-              <span>{mode === 'remote' ? 'Remote Mode' : 'Compute Mode'}</span>
+              <Radio size={11} className={connected ? 'text-emerald-400' : 'text-zinc-600'} />
+              <span>
+                {`Target: ${target.startsWith('%') ? target : target === 'none' ? 'clipboard' : 'window'}`}
+              </span>
             </div>
 
-            {/* Settings Toggle Button */}
             <button
               onClick={() => setShowSettings(!showSettings)}
-              className="p-2 rounded-xl bg-zinc-950 border border-zinc-800 hover:border-red-900/50 text-zinc-400 hover:text-red-400 transition active:scale-95"
+              className="p-1.5 rounded-xl bg-zinc-950 border border-zinc-800 hover:border-red-900/50 text-zinc-400 hover:text-red-400 transition active:scale-95"
               aria-label="Settings"
             >
               {showSettings ? <ArrowLeft size={16} /> : <Settings size={16} />}
@@ -380,158 +376,135 @@ export default function App() {
 
       {/* Main Screen Body */}
       {!showSettings ? (
-        <main className="flex-1 flex flex-col items-center justify-between px-6 pt-4 pb-4 relative overflow-hidden">
-          {/* Daemon Status Bar */}
-          <div className="w-full flex items-center justify-between px-4 py-2.5 rounded-xl bg-zinc-950/80 border border-zinc-900">
-            <div className="flex items-center gap-2">
-              {connected ? <Wifi size={14} className="text-red-500" /> : <WifiOff size={14} className="text-zinc-600" />}
-              <span className="text-xs font-mono text-zinc-400">
-                {connected ? `${daemonHost}:${daemonPort}` : 'Disconnected'}
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded ${
-                !clientEnabled
-                  ? 'bg-red-950/80 text-red-400 border border-red-800'
-                  : status === 'recording'
-                  ? 'bg-red-900/50 text-red-300 animate-pulse'
-                  : 'bg-zinc-900 text-zinc-400'
-              }`}>
-                {!clientEnabled ? 'DISABLED' : status}
-              </span>
-            </div>
+        <main className="flex-1 flex flex-col justify-between px-6 pt-0 pb-4 relative overflow-hidden">
+          {/* Top Vector Orb */}
+          <div className="w-full flex-1 min-h-[300px] relative flex items-center justify-center overflow-visible">
+            <VectorOrb state={activeState} />
           </div>
 
-          {/* Transcript & Feedback Area */}
-          <div className="flex-1 w-full flex flex-col justify-end py-6 overflow-hidden">
-            <div className="space-y-3 overflow-y-auto max-h-[35vh] pr-1">
-              {/* Live in-flight transcript */}
+          {/* Transcript History / Feed Area */}
+          <div className="w-full flex flex-col justify-end py-1 overflow-hidden">
+            <div className="space-y-2 overflow-y-auto max-h-[18vh] pr-1">
               {liveText && (
-                <div className="p-4 rounded-2xl bg-zinc-950 border border-red-900/40 text-red-300 text-sm font-mono leading-relaxed animate-pulse">
+                <div className="p-3.5 rounded-2xl bg-zinc-950 border border-red-900/40 text-red-300 text-sm font-mono leading-relaxed animate-pulse">
                   {liveText}
                 </div>
               )}
 
-              {/* Recent transcript history */}
               {transcriptHistory.map((text, idx) => (
                 <div
                   key={idx}
-                  className="p-3.5 rounded-xl bg-zinc-950/40 border border-zinc-900/60 text-zinc-300 text-xs font-mono leading-relaxed"
+                  className="p-3 rounded-xl bg-zinc-950/40 border border-zinc-900/60 text-zinc-300 text-xs font-mono leading-relaxed"
                 >
                   {text}
                 </div>
               ))}
-
-              {transcriptHistory.length === 0 && !liveText && (
-                <div className="text-center py-10 text-zinc-600 text-xs font-mono">
-                  Press and hold the bottom microphone to dictate.
-                  <br />
-                  Swipe upward into the lock zone for continuous listening.
-                </div>
-              )}
-            </div>
-
-            {/* Status footer message */}
-            <div className="mt-3 text-center text-[11px] font-mono text-zinc-500 truncate">
-              {lastAction}
             </div>
           </div>
 
-          {/* Bottom Interaction Section: Mic Button & Action Key Bar */}
-          <div className="w-full flex flex-col items-center gap-4">
-            {/* Visual Lock Indicator glyph above mic button */}
+          {/* Near-Center Section: Toggle Mic Button & Animated Trash Drop Zone (Elevated) */}
+          <div className="w-full flex flex-col items-center justify-center my-auto pt-1 pb-4 relative">
+            {/* Primary Toggle Mic Button */}
             <div
-              className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-mono tracking-wider uppercase transition-all duration-200 ${
-                isLocked
-                  ? 'bg-red-950 border border-red-600 text-red-400 shadow-[0_0_15px_rgba(239,68,68,0.3)]'
-                  : dragProgress > 0.4
-                  ? 'bg-zinc-800 border border-zinc-600 text-white scale-105'
-                  : 'text-zinc-600'
-              }`}
+              onTouchStart={handleTouchStart}
+              onTouchMove={handleTouchMove}
+              onTouchEnd={handleTouchEnd}
+              className="relative flex items-center justify-center"
             >
-              {isLocked ? <Lock size={11} className="text-red-500" /> : <Unlock size={11} />}
-              <span>{isLocked ? 'Locked Continuous' : dragProgress > 0 ? 'Swipe Up To Lock' : 'Push To Talk'}</span>
-            </div>
-
-            {/* Bottom-Center Primary Mic Button */}
-            <div className="relative flex items-center justify-center">
-              {/* Outer pulsing ring while recording */}
-              {isRecording && (
-                <div className="absolute w-28 h-28 rounded-full bg-red-600/20 animate-ping pointer-events-none" />
+              {isRecording && !isDiscarding && (
+                <div className="absolute w-32 h-32 rounded-full bg-red-600/20 animate-ping pointer-events-none" />
               )}
 
               <button
-                onTouchStart={handleTouchStart}
-                onTouchMove={handleTouchMove}
-                onTouchEnd={handleTouchEnd}
-                onMouseDown={handleMouseDown}
-                onMouseUp={handleMouseUp}
-                disabled={!clientEnabled}
-                className={`relative w-24 h-24 rounded-full flex items-center justify-center border-2 transition-all duration-200 shadow-2xl active:scale-95 ${
+                onClick={toggleRecording}
+                disabled={!clientEnabled || isDiscarding}
+                style={{
+                  transform: isDiscarding
+                    ? 'translateY(120px) scale(0.15)'
+                    : dragDownY > 0
+                    ? `translateY(${dragDownY}px) scale(${Math.max(0.7, 1 - dragDownY / 200)})`
+                    : undefined,
+                  opacity: isDiscarding ? 0 : 1,
+                  transition: isDiscarding
+                    ? 'transform 260ms cubic-bezier(0.4, 0, 0.2, 1), opacity 240ms ease-out'
+                    : 'none'
+                }}
+                className={`relative w-28 h-28 rounded-full flex items-center justify-center border-2 shadow-2xl active:scale-95 cursor-pointer ${
                   !clientEnabled
                     ? 'bg-zinc-950 border-zinc-800 text-zinc-700 cursor-not-allowed'
                     : isRecording
-                    ? 'bg-red-600 border-red-400 text-white shadow-[0_0_30px_rgba(239,68,68,0.5)]'
+                    ? 'bg-red-600 border-red-400 text-white shadow-[0_0_35px_rgba(239,68,68,0.6)] ring-4 ring-red-950'
                     : 'bg-zinc-950 border-zinc-800 hover:border-red-900/60 text-red-500 hover:text-red-400'
                 }`}
-                aria-label="Microphone"
+                aria-label="Microphone Toggle"
               >
-                {isRecording ? <Mic size={36} /> : <MicOff size={36} />}
+                {isRecording ? <Mic size={42} /> : <MicOff size={42} />}
               </button>
             </div>
 
-            {/* Bottom Action Key Bar (Enter, Esc, Ctrl+C, Alt+M, and Discard) */}
-            <div className="w-full grid grid-cols-5 gap-2 pt-2 pb-2">
-              <button
-                onClick={() => sendRemoteKey('Enter', 'Enter')}
-                className="py-3 rounded-xl bg-zinc-950 border border-zinc-900 hover:border-zinc-800 active:border-red-600 text-zinc-300 font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition"
-              >
-                <CornerDownLeft size={14} className="text-zinc-400" />
-                <span className="text-[10px]">Enter</span>
-              </button>
-
-              <button
-                onClick={() => sendRemoteKey('Escape', 'Esc')}
-                className="py-3 rounded-xl bg-zinc-950 border border-zinc-900 hover:border-zinc-800 active:border-red-600 text-zinc-300 font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition"
-              >
-                <span className="text-xs font-bold text-zinc-400">ESC</span>
-                <span className="text-[10px]">Abort</span>
-              </button>
-
-              <button
-                onClick={() => sendRemoteKey('Ctrl+C', 'Ctrl+C')}
-                className="py-3 rounded-xl bg-zinc-950 border border-zinc-900 hover:border-zinc-800 active:border-red-600 text-zinc-300 font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition"
-              >
-                <XOctagon size={14} className="text-red-500" />
-                <span className="text-[10px]">Ctrl+C</span>
-              </button>
-
-              <button
-                onClick={() => sendRemoteKey('Alt+M', 'Alt+M')}
-                className="py-3 rounded-xl bg-zinc-950 border border-zinc-900 hover:border-zinc-800 active:border-red-600 text-zinc-300 font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition"
-              >
-                <SlidersHorizontal size={14} className="text-zinc-400" />
-                <span className="text-[10px]">Alt+M</span>
-              </button>
-
-              <button
-                onClick={cancelRecording}
-                disabled={!isRecording}
-                className={`py-3 rounded-xl border font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition ${
-                  isRecording
-                    ? 'bg-red-950/40 border-red-800 text-red-300 hover:bg-red-900/50'
-                    : 'bg-zinc-950/40 border-zinc-900 text-zinc-600 cursor-not-allowed'
+            {/* Trash Drop Zone Below Mic (Appears when dragging down) */}
+            <div
+              className={`flex flex-col items-center justify-center transition-all duration-200 mt-3 ${
+                dragDownY > 20 || isDiscarding
+                  ? 'opacity-100 scale-100 translate-y-0'
+                  : 'opacity-0 scale-75 -translate-y-2 pointer-events-none'
+              }`}
+            >
+              <div
+                className={`p-3 rounded-full border transition-colors ${
+                  dragDownY > 60 || isDiscarding
+                    ? 'bg-red-600 border-red-400 text-white animate-bounce shadow-[0_0_20px_rgba(239,68,68,0.7)]'
+                    : 'bg-zinc-900 border-zinc-700 text-zinc-400'
                 }`}
               >
-                <RotateCcw size={14} />
-                <span className="text-[10px]">Discard</span>
-              </button>
+                <Trash2 size={24} />
+              </div>
             </div>
+          </div>
+
+          {/* Action Status Line directly above bottom buttons */}
+          <div className="w-full text-center text-[11px] font-mono text-zinc-500 truncate pb-1">
+            {lastAction}
+          </div>
+
+          {/* Bottom Action Key Bar with Guaranteed System Nav Clearance */}
+          <div className="w-full grid grid-cols-4 gap-2 pt-2 pb-6 px-1">
+            <button
+              onClick={() => sendRemoteKey('Enter', 'Enter')}
+              className="py-3 rounded-xl bg-zinc-950 border border-zinc-900 hover:border-zinc-800 active:border-red-600 text-zinc-300 font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition"
+            >
+              <CornerDownLeft size={14} className="text-zinc-400" />
+              <span className="text-[10px]">Enter</span>
+            </button>
+
+            <button
+              onClick={() => sendRemoteKey('Escape', 'Esc')}
+              className="py-3 rounded-xl bg-zinc-950 border border-zinc-900 hover:border-zinc-800 active:border-red-600 text-zinc-300 font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition"
+            >
+              <span className="text-xs font-bold text-zinc-400">ESC</span>
+              <span className="text-[10px]">Abort</span>
+            </button>
+
+            <button
+              onClick={() => sendRemoteKey('Ctrl+C', 'Ctrl+C')}
+              className="py-3 rounded-xl bg-zinc-950 border border-zinc-900 hover:border-zinc-800 active:border-red-600 text-zinc-300 font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition"
+            >
+              <XOctagon size={14} className="text-red-500" />
+              <span className="text-[10px]">Ctrl+C</span>
+            </button>
+
+            <button
+              onClick={() => sendRemoteKey('Alt+M', 'Alt+M')}
+              className="py-3 rounded-xl bg-zinc-950 border border-zinc-900 hover:border-zinc-800 active:border-red-600 text-zinc-300 font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition"
+            >
+              <SlidersHorizontal size={14} className="text-zinc-400" />
+              <span className="text-[10px]">Alt+M</span>
+            </button>
           </div>
         </main>
       ) : (
-        /* Settings Screen: Manual IP & Port Configuration */
-        <div className="flex-1 flex flex-col justify-between px-6 py-6 space-y-6 overflow-y-auto">
+        /* Settings Screen with Safe Areas */
+        <div className="flex-1 flex flex-col justify-between px-6 py-4 space-y-6 overflow-y-auto">
           <div className="space-y-5">
             <div className="flex items-center justify-between pb-2 border-b border-zinc-900">
               <h2 className="text-xs font-semibold tracking-wider text-red-500 uppercase flex items-center gap-2">
@@ -569,14 +542,7 @@ export default function App() {
               </div>
             </div>
 
-            {/* Active Mode Info */}
-            <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-900 space-y-2">
-              <div className="text-[10px] uppercase tracking-wider text-zinc-500 font-mono">Current Operational Mode</div>
-              <div className="text-xs font-mono text-white flex items-center justify-between">
-                <span>{mode === 'remote' ? 'Remote Mode (Phone I/O)' : 'Compute Mode (On-Device Models)'}</span>
-                <span className="text-[10px] text-zinc-500 font-mono">Managed by Daemon</span>
-              </div>
-            </div>
+            {/* Daemon Host Settings */}
 
             {/* Voice & TTS Settings */}
             <div className="space-y-2">
@@ -620,7 +586,7 @@ export default function App() {
           </div>
 
           {/* Done Button */}
-          <div className="pt-4 border-t border-zinc-900 flex justify-center pb-8">
+          <div className="pt-4 border-t border-zinc-900 flex justify-center pb-6">
             <button
               onClick={() => setShowSettings(false)}
               className="px-8 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-semibold text-xs tracking-wider uppercase active:scale-95 transition"
