@@ -11,11 +11,14 @@ import {
   Check,
   Radio,
   SlidersHorizontal,
-  Trash2
+  Trash2,
+  Cpu,
+  Play
 } from 'lucide-react';
 import { OrbState } from './components/WebpOrb';
 import { VectorOrb } from './components/VectorOrb';
 import { localTts } from './services/LocalTtsService';
+import { localStt } from './services/LocalSttService';
 
 export default function App() {
   // Connection and Settings
@@ -54,14 +57,12 @@ export default function App() {
   const [liveText, setLiveText] = useState('');
   const [transcriptHistory, setTranscriptHistory] = useState<string[]>([]);
   const [lastAction, setLastAction] = useState('Voicy Ready');
-  const [activeVoice, setActiveVoice] = useState('Alba');
+  const [activeVoice, setActiveVoice] = useState(() => localStorage.getItem('voicy_active_voice') || 'Alba');
   const [volume, setVolume] = useState(100);
+  const [sttAvailable, setSttAvailable] = useState(true);
 
-  // Refs for Web Audio & WebSocket
+  // Refs for WebSocket
   const wsRef = useRef<WebSocket | null>(null);
-  const audioContextRef = useRef<AudioContext | null>(null);
-  const audioStreamRef = useRef<MediaStream | null>(null);
-  const processorNodeRef = useRef<ScriptProcessorNode | null>(null);
 
   const favoriteVoices = ['Alba', 'Noa', 'Aldo', 'Teddy', 'Spencer', 'Alfie', 'Edwin', 'Hugh', 'Toby'];
 
@@ -73,6 +74,10 @@ export default function App() {
       audio.play().catch(() => {});
     } catch {}
   };
+
+  useEffect(() => {
+    setSttAvailable(localStt.isSupported());
+  }, []);
 
   // WebSocket Connection Management
   useEffect(() => {
@@ -88,7 +93,7 @@ export default function App() {
 
         ws.onopen = () => {
           setConnected(true);
-          setLastAction('WebSocket active');
+          setLastAction('Daemon connected');
         };
 
         ws.onmessage = (event) => {
@@ -103,13 +108,6 @@ export default function App() {
                   }
                   break;
                 case 'STATUS_UPDATE':
-                  if (data.state) {
-                    const st = (data.state as string).toLowerCase();
-                    if (st === 'recording') setActiveState('listening');
-                    else if (st === 'transcribing' || st === 'typing') setActiveState('transcribing');
-                    else if (st === 'speaking') setActiveState('response');
-                    else setActiveState('idle');
-                  }
                   if (data.target !== undefined) {
                     setTarget(data.target);
                   }
@@ -119,26 +117,13 @@ export default function App() {
                     setTarget(data.target);
                   }
                   break;
-                case 'PARTIAL_TEXT':
-                  if (data.text) {
-                    setLiveText(data.text);
-                  }
-                  break;
-                case 'COMMITTED_TEXT':
-                  if (data.text) {
-                    setLiveText('');
-                    setTranscriptHistory((prev) => [data.text, ...prev.slice(0, 19)]);
-                    setLastAction(`Committed: "${data.text.slice(0, 25)}..."`);
-                    playSound('/sounds/delivered.mp3');
-                  }
-                  break;
                 case 'TTS_PROMPT':
                   if (data.text) {
                     setActiveState('response');
-                    localTts.speak(data.text, { volume }).then(() => {
+                    setLastAction(`TTS: "${data.text.slice(0, 20)}..."`);
+                    localTts.speak(data.text, { voice: activeVoice, volume }).then(() => {
                       setActiveState('idle');
                     });
-                    setLastAction(`TTS: "${data.text.slice(0, 20)}..."`);
                   }
                   break;
                 case 'ERROR':
@@ -175,77 +160,29 @@ export default function App() {
         activeWs.close();
       }
     };
-  }, [daemonHost, daemonPort, volume]);
+  }, [daemonHost, daemonPort, activeVoice, volume]);
 
-  // Audio capture
-  const startAudioCapture = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          sampleRate: 16000,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
-        }
-      });
-      audioStreamRef.current = stream;
-
-      const AudioContextClass =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioContextClass({ sampleRate: 16000 });
-      audioContextRef.current = ctx;
-
-      const source = ctx.createMediaStreamSource(stream);
-      const processor = ctx.createScriptProcessor(4096, 1, 1);
-      processorNodeRef.current = processor;
-
-      const FRAME_SIZE = 480;
-      let frameAcc: number[] = [];
-
-      processor.onaudioprocess = (e) => {
-        const inputData = e.inputBuffer.getChannelData(0);
-
-        for (let i = 0; i < inputData.length; i++) {
-          frameAcc.push(inputData[i]);
-
-          if (frameAcc.length === FRAME_SIZE) {
-            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-              const pcm16 = new Int16Array(FRAME_SIZE);
-              for (let j = 0; j < FRAME_SIZE; j++) {
-                pcm16[j] = Math.max(-32768, Math.min(32767, Math.floor(frameAcc[j] * 32767)));
-              }
-              const packet = new Uint8Array(1 + pcm16.byteLength);
-              packet[0] = 0x02;
-              new Uint8Array(packet.buffer, 1).set(new Uint8Array(pcm16.buffer));
-              wsRef.current.send(packet);
-            }
-            frameAcc = [];
-          }
-        }
-      };
-
-      source.connect(processor);
-      processor.connect(ctx.destination);
-    } catch (err) {
-      setLastAction(`Mic access error: ${err}`);
+  // Handle final transcribed text on device
+  const handleFinalTranscript = (text: string) => {
+    if (!text || !text.trim()) {
+      setActiveState('idle');
+      return;
     }
-  };
+    const cleanText = text.trim();
+    setLiveText('');
+    setTranscriptHistory((prev) => [cleanText, ...prev.slice(0, 19)]);
+    setLastAction(`Transcribed: "${cleanText.slice(0, 24)}..."`);
+    playSound('/sounds/delivered.mp3');
+    setActiveState('transcribing');
 
-  const stopAudioCapture = () => {
-    if (processorNodeRef.current) {
-      processorNodeRef.current.disconnect();
-      processorNodeRef.current = null;
+    // Deliver on-device transcribed text to voicyd daemon for typing/injection
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'DELIVER_TEXT', text: cleanText }));
     }
-    if (audioContextRef.current) {
-      audioContextRef.current.close();
-      audioContextRef.current = null;
-    }
-    if (audioStreamRef.current) {
-      audioStreamRef.current.getTracks().forEach((track) => track.stop());
-      audioStreamRef.current = null;
-    }
+
+    setTimeout(() => {
+      setActiveState('idle');
+    }, 850);
   };
 
   const startRecording = () => {
@@ -256,31 +193,42 @@ export default function App() {
     playSound('/sounds/agentPop.mp3');
     setIsRecording(true);
     setActiveState('listening');
-    setLastAction('Listening');
+    setLastAction('Listening (on-device)');
+    setLiveText('');
 
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'RECORD_START' }));
-    }
-    startAudioCapture();
+    localStt.start({
+      onPartial: (text) => {
+        setLiveText(text);
+      },
+      onFinal: (text) => {
+        setIsRecording(false);
+        handleFinalTranscript(text);
+      },
+      onError: (err) => {
+        setLastAction(`STT notice: ${err}`);
+      },
+      onStateChange: (listening) => {
+        if (!listening && !isRecordingRef.current) {
+          // Finished listening
+        }
+      }
+    });
   };
 
   const stopRecording = () => {
     setIsRecording(false);
     setDragDownY(0);
     setActiveState('transcribing');
-    setLastAction('Transcribing');
-    playSound('/sounds/delivered.mp3');
+    setLastAction('Transcribing...');
 
-    stopAudioCapture();
-
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'RECORD_STOP' }));
-    }
+    localStt.stop();
   };
 
   const discardRecording = () => {
     setIsDiscarding(true);
     playSound('/sounds/discard.mp3');
+    localStt.abort();
+
     setTimeout(() => {
       setIsRecording(false);
       setIsDiscarding(false);
@@ -288,12 +236,6 @@ export default function App() {
       setActiveState('idle');
       setLiveText('');
       setLastAction('Discarded');
-
-      stopAudioCapture();
-
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ type: 'RECORD_CANCEL' }));
-      }
     }, 280);
   };
 
@@ -335,6 +277,24 @@ export default function App() {
       wsRef.current.send(JSON.stringify({ type: 'KEY_PRESS', key }));
       setLastAction(`Key: ${label}`);
     }
+  };
+
+  const selectVoice = (voice: string) => {
+    setActiveVoice(voice);
+    localTts.setActiveVoiceName(voice);
+  };
+
+  const testVoicePlayback = () => {
+    setActiveState('response');
+    setLastAction(`Testing voice: ${activeVoice}`);
+    localTts
+      .speak(`Voicy on-device speech engine active with ${activeVoice} voice.`, {
+        voice: activeVoice,
+        volume
+      })
+      .then(() => {
+        setActiveState('idle');
+      });
   };
 
   return (
@@ -508,13 +468,37 @@ export default function App() {
         /* Settings Screen with Safe Areas */
         <div className="flex-1 flex flex-col justify-between px-6 py-4 space-y-6 overflow-y-auto">
           <div className="space-y-5">
-            <div className="flex items-center justify-between pb-2 border-b border-zinc-900">
+            {/* On-Device Engine Status */}
+            <div className="space-y-3">
               <h2 className="text-xs font-semibold tracking-wider text-red-500 uppercase flex items-center gap-2">
-                <Server size={15} /> Daemon Connection Settings
+                <Cpu size={15} /> On-Device Processing Engine
               </h2>
+              <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-900 space-y-2.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-zinc-400">STT Engine</span>
+                  <span className={`font-mono text-[11px] ${sttAvailable ? 'text-emerald-400' : 'text-amber-400'}`}>
+                    {sttAvailable ? 'Web Speech / On-Device (Ready)' : 'Fallback Recording'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-zinc-400">TTS Engine</span>
+                  <span className="font-mono text-[11px] text-emerald-400">Local SpeechSynthesis (Active)</span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-zinc-400">Data Boundary</span>
+                  <span className="font-mono text-[11px] text-zinc-400">Audio stays on device; text only</span>
+                </div>
+              </div>
             </div>
 
-            <div className="space-y-4">
+            {/* Daemon Host Settings */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between pb-2 border-b border-zinc-900">
+                <h2 className="text-xs font-semibold tracking-wider text-red-500 uppercase flex items-center gap-2">
+                  <Server size={15} /> Daemon Connection Settings
+                </h2>
+              </div>
+
               <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-900 space-y-3">
                 <div>
                   <label className="text-[10px] uppercase tracking-wider text-zinc-500 font-mono">
@@ -544,18 +528,26 @@ export default function App() {
               </div>
             </div>
 
-            {/* Daemon Host Settings */}
-
             {/* Voice & TTS Settings */}
             <div className="space-y-2">
-              <h3 className="text-xs font-semibold tracking-wider text-red-500 uppercase flex items-center gap-2">
-                <Volume2 size={15} /> TTS Voice Selection
-              </h3>
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold tracking-wider text-red-500 uppercase flex items-center gap-2">
+                  <Volume2 size={15} /> TTS Voice Selection
+                </h3>
+                <button
+                  onClick={testVoicePlayback}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-red-900 text-[10px] font-mono text-zinc-300 hover:text-white transition active:scale-95"
+                >
+                  <Play size={10} className="text-red-400" />
+                  <span>Test Voice</span>
+                </button>
+              </div>
+
               <div className="grid grid-cols-3 gap-2">
                 {favoriteVoices.map((voice) => (
                   <button
                     key={voice}
-                    onClick={() => setActiveVoice(voice)}
+                    onClick={() => selectVoice(voice)}
                     className={`flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-medium transition active:scale-95 ${
                       activeVoice === voice
                         ? 'bg-red-950/40 border-red-600 text-red-300'

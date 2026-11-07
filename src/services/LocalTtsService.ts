@@ -7,15 +7,42 @@ export interface TtsOptions {
 
 export class LocalTtsService {
   private isSynthesizing: boolean = false;
+  private voices: SpeechSynthesisVoice[] = [];
+  private activeVoiceName: string = 'Alba';
 
   constructor() {
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.onvoiceschanged = () => {};
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      this.loadVoices();
+      window.speechSynthesis.onvoiceschanged = () => {
+        this.loadVoices();
+      };
     }
   }
 
+  private loadVoices() {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      this.voices = window.speechSynthesis.getVoices();
+    }
+  }
+
+  public getAvailableVoices(): SpeechSynthesisVoice[] {
+    if (this.voices.length === 0 && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      this.loadVoices();
+    }
+    return this.voices;
+  }
+
   public isAvailable(): boolean {
-    return 'speechSynthesis' in window;
+    return typeof window !== 'undefined' && 'speechSynthesis' in window;
+  }
+
+  public setActiveVoiceName(voiceName: string) {
+    this.activeVoiceName = voiceName;
+    localStorage.setItem('voicy_active_voice', voiceName);
+  }
+
+  public getActiveVoiceName(): string {
+    return this.activeVoiceName || localStorage.getItem('voicy_active_voice') || 'Alba';
   }
 
   public speak(text: string, options: TtsOptions = {}): Promise<void> {
@@ -31,6 +58,25 @@ export class LocalTtsService {
       utterance.volume = options.volume !== undefined ? Math.max(0, Math.min(1, options.volume / 100)) : 1.0;
       utterance.rate = options.rate || 1.0;
       utterance.pitch = options.pitch || 1.0;
+
+      const voiceNameToUse = options.voice || this.activeVoiceName;
+      if (this.voices.length > 0 && voiceNameToUse) {
+        // Try finding matching voice by name or language
+        const matched = this.voices.find(
+          (v) =>
+            v.name.toLowerCase().includes(voiceNameToUse.toLowerCase()) ||
+            v.lang.toLowerCase().includes(voiceNameToUse.toLowerCase())
+        );
+        if (matched) {
+          utterance.voice = matched;
+        } else {
+          // Fallback to standard English voice if available
+          const enVoice = this.voices.find((v) => v.lang.startsWith('en'));
+          if (enVoice) {
+            utterance.voice = enVoice;
+          }
+        }
+      }
 
       utterance.onend = () => {
         this.isSynthesizing = false;
