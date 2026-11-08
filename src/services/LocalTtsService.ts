@@ -7,33 +7,14 @@ export interface TtsOptions {
 
 export class LocalTtsService {
   private isSynthesizing: boolean = false;
-  private voices: SpeechSynthesisVoice[] = [];
   private activeVoiceName: string = 'Alba';
 
   constructor() {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      this.loadVoices();
-      window.speechSynthesis.onvoiceschanged = () => {
-        this.loadVoices();
-      };
-    }
-  }
-
-  private loadVoices() {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      this.voices = window.speechSynthesis.getVoices();
-    }
-  }
-
-  public getAvailableVoices(): SpeechSynthesisVoice[] {
-    if (this.voices.length === 0 && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      this.loadVoices();
-    }
-    return this.voices;
+    this.activeVoiceName = localStorage.getItem('voicy_active_voice') || 'Alba';
   }
 
   public isAvailable(): boolean {
-    return typeof window !== 'undefined' && 'speechSynthesis' in window;
+    return true;
   }
 
   public setActiveVoiceName(voiceName: string) {
@@ -47,57 +28,59 @@ export class LocalTtsService {
 
   public speak(text: string, options: TtsOptions = {}): Promise<void> {
     return new Promise((resolve) => {
-      if (!this.isAvailable() || !text.trim()) {
+      if (!text.trim()) {
         resolve();
         return;
       }
 
       this.stop();
-
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.volume = options.volume !== undefined ? Math.max(0, Math.min(1, options.volume / 100)) : 1.0;
-      utterance.rate = options.rate || 1.0;
-      utterance.pitch = options.pitch || 1.0;
+      this.isSynthesizing = true;
 
       const voiceNameToUse = options.voice || this.activeVoiceName;
-      if (this.voices.length > 0 && voiceNameToUse) {
-        // Try finding matching voice by name or language
-        const matched = this.voices.find(
-          (v) =>
-            v.name.toLowerCase().includes(voiceNameToUse.toLowerCase()) ||
-            v.lang.toLowerCase().includes(voiceNameToUse.toLowerCase())
-        );
-        if (matched) {
-          utterance.voice = matched;
-        } else {
-          // Fallback to standard English voice if available
-          const enVoice = this.voices.find((v) => v.lang.startsWith('en'));
-          if (enVoice) {
-            utterance.voice = enVoice;
-          }
-        }
+      const rate = options.rate || 1.0;
+      const pitch = options.pitch || 1.0;
+
+      // 1. AndroidVoicy native TTS bridge
+      if (typeof window !== 'undefined' && window.AndroidVoicy?.speak) {
+        window.AndroidVoicy.speak(text, voiceNameToUse, rate, pitch);
+        const approxDurationMs = Math.max(1200, (text.split(/\s+/).length / 3) * 1000);
+        setTimeout(() => {
+          this.isSynthesizing = false;
+          resolve();
+        }, approxDurationMs);
+        return;
       }
 
-      utterance.onend = () => {
-        this.isSynthesizing = false;
-        resolve();
-      };
+      // 2. Web Speech API fallback
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.rate = rate;
+        utterance.pitch = pitch;
+        utterance.onend = () => {
+          this.isSynthesizing = false;
+          resolve();
+        };
+        utterance.onerror = () => {
+          this.isSynthesizing = false;
+          resolve();
+        };
+        window.speechSynthesis.speak(utterance);
+        return;
+      }
 
-      utterance.onerror = () => {
-        this.isSynthesizing = false;
-        resolve();
-      };
-
-      this.isSynthesizing = true;
-      window.speechSynthesis.speak(utterance);
+      this.isSynthesizing = false;
+      resolve();
     });
   }
 
   public stop(): void {
-    if (this.isAvailable()) {
-      window.speechSynthesis.cancel();
-      this.isSynthesizing = false;
+    if (typeof window !== 'undefined' && window.AndroidVoicy?.stopSpeak) {
+      window.AndroidVoicy.stopSpeak();
     }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    this.isSynthesizing = false;
   }
 
   public isSpeaking(): boolean {

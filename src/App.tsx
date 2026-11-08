@@ -376,25 +376,8 @@ export default function App() {
             <VectorOrb state={activeState} />
           </div>
 
-          {/* Transcript History / Feed Area */}
-          <div className="w-full flex flex-col justify-end py-1 overflow-hidden">
-            <div className="space-y-2 overflow-y-auto max-h-[18vh] pr-1">
-              {liveText && (
-                <div className="p-3.5 rounded-2xl bg-zinc-950 border border-red-900/40 text-red-300 text-sm font-mono leading-relaxed animate-pulse">
-                  {liveText}
-                </div>
-              )}
-
-              {transcriptHistory.map((text, idx) => (
-                <div
-                  key={idx}
-                  className="p-3 rounded-xl bg-zinc-950/40 border border-zinc-900/60 text-zinc-300 text-xs font-mono leading-relaxed"
-                >
-                  {text}
-                </div>
-              ))}
-            </div>
-          </div>
+          {/* Feed Area: Clean empty space, no transcript printing above the mic */}
+          <div className="w-full flex-1 min-h-[40px]" />
 
           {/* Near-Center Section: Toggle Mic Button & Animated Trash Drop Zone (Elevated) */}
           <div className="w-full flex flex-col items-center justify-center my-auto pt-1 pb-4 relative">

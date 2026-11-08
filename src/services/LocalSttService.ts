@@ -24,6 +24,8 @@ declare global {
       isModelLoaded(): boolean;
       isModelLoading(): boolean;
       loadModel(): void;
+      speak(text: string, voiceName: string, rate: number, pitch: number): void;
+      stopSpeak(): void;
       transcribeAudioBase64(base64Pcm: string, sampleRate: number): void;
     };
     onVoicyModelReady?: (model: string) => void;

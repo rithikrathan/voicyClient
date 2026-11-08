@@ -54,4 +54,13 @@ node_modules/
 
 node_modules
 *.tsbuildinfo
+*.apk
+src-tauri/gen/android/app/src/main/assets/models/
+src-tauri/gen/android/app/src/main/assets/assets/
+src-tauri/gen/android/app/src/main/assets/index.html
+src-tauri/gen/android/app/build/
+src-tauri/gen/android/.gradle/
+src-tauri/target/
 
+
+*.apk

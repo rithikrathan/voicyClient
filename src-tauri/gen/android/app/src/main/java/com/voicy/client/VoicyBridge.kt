@@ -1,37 +1,53 @@
 package com.voicy.client
 
 import android.content.Context
+import android.speech.tts.TextToSpeech
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import com.k2fsa.sherpa.onnx.*
 import kotlinx.coroutines.*
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 
 class VoicyBridge(private val context: Context, private val webView: WebView) {
     private var recognizer: OfflineRecognizer? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var isInitialized = false
     private var isLoading = false
+    private var tts: TextToSpeech? = null
+    private var isTtsReady = false
 
-    private fun copyAssetWithProgress(assetPath: String, outFile: File, progressStart: Int, progressEnd: Int) {
-        if (outFile.exists() && outFile.length() > 0) {
-            notifyProgress(progressEnd, "Loaded " + outFile.name)
+    init {
+        tts = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                tts?.language = Locale.US
+                isTtsReady = true
+            }
+        }
+    }
+
+    private fun copyAssetWithProgress(assetPath: String, outFile: File, expectedBytes: Long, progressStart: Int, progressEnd: Int) {
+        if (outFile.exists() && outFile.length() >= expectedBytes && expectedBytes > 0) {
+            notifyProgress(progressEnd, "Ready " + outFile.name)
             return
         }
         outFile.parentFile?.mkdirs()
         context.assets.open(assetPath).use { input ->
-            val totalBytes = input.available().toLong()
             FileOutputStream(outFile).use { output ->
                 val buffer = ByteArray(65536)
                 var bytesCopied = 0L
                 var read: Int
+                var lastReportedPct = -1
                 while (input.read(buffer).also { read = it } >= 0) {
                     output.write(buffer, 0, read)
                     bytesCopied += read
-                    if (totalBytes > 0) {
-                        val pct = progressStart + ((bytesCopied.toFloat() / totalBytes) * (progressEnd - progressStart)).toInt()
-                        notifyProgress(pct, "Extracting " + outFile.name)
+                    if (expectedBytes > 0) {
+                        val pct = progressStart + ((bytesCopied.toFloat() / expectedBytes) * (progressEnd - progressStart)).toInt()
+                        if (pct != lastReportedPct) {
+                            lastReportedPct = pct
+                            notifyProgress(pct, "Loading " + outFile.name)
+                        }
                     }
                 }
             }
@@ -62,7 +78,7 @@ class VoicyBridge(private val context: Context, private val webView: WebView) {
 
         scope.launch {
             try {
-                notifyProgress(5, "Preparing storage...")
+                notifyProgress(2, "Preparing on-device storage...")
                 val modelsDir = File(context.filesDir, "models/sherpa-onnx")
                 modelsDir.mkdirs()
 
@@ -70,11 +86,12 @@ class VoicyBridge(private val context: Context, private val webView: WebView) {
                 val decoderFile = File(modelsDir, "distil-small.en-decoder.int8.onnx")
                 val tokensFile = File(modelsDir, "distil-small.en-tokens.txt")
 
-                copyAssetWithProgress("models/sherpa-onnx/distil-small.en-tokens.txt", tokensFile, 5, 20)
-                copyAssetWithProgress("models/sherpa-onnx/distil-small.en-encoder.int8.onnx", encoderFile, 20, 55)
-                copyAssetWithProgress("models/sherpa-onnx/distil-small.en-decoder.int8.onnx", decoderFile, 55, 90)
+                // Total sizes: tokens ~0.8MB, encoder ~103MB, decoder ~195MB
+                copyAssetWithProgress("models/sherpa-onnx/distil-small.en-tokens.txt", tokensFile, 835554L, 2, 8)
+                copyAssetWithProgress("models/sherpa-onnx/distil-small.en-encoder.int8.onnx", encoderFile, 102961431L, 8, 42)
+                copyAssetWithProgress("models/sherpa-onnx/distil-small.en-decoder.int8.onnx", decoderFile, 195079097L, 42, 92)
 
-                notifyProgress(92, "Initializing neural runtime...")
+                notifyProgress(95, "Initializing neural engine...")
 
                 val config = OfflineRecognizerConfig(
                     featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
@@ -91,7 +108,6 @@ class VoicyBridge(private val context: Context, private val webView: WebView) {
                     )
                 )
 
-                // Pass null for assetManager since files are on filesystem, avoiding SIGABRT in AssetManager lookup
                 recognizer = OfflineRecognizer(assetManager = null, config = config)
                 isInitialized = true
                 isLoading = false
@@ -109,6 +125,23 @@ class VoicyBridge(private val context: Context, private val webView: WebView) {
                 }
             }
         }
+    }
+
+    @JavascriptInterface
+    fun speak(text: String, voiceName: String, rate: Float, pitch: Float) {
+        if (!isTtsReady || text.isBlank()) return
+        tts?.setSpeechRate(rate)
+        tts?.setPitch(pitch)
+        val selectedVoice = tts?.voices?.find { it.name.contains(voiceName, ignoreCase = true) }
+        if (selectedVoice != null) {
+            tts?.voice = selectedVoice
+        }
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "voicy_utterance")
+    }
+
+    @JavascriptInterface
+    fun stopSpeak() {
+        tts?.stop()
     }
 
     @JavascriptInterface
