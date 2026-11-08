@@ -3,12 +3,18 @@ import { OrbState } from './WebpOrb';
 
 interface VectorOrbProps {
   state: OrbState;
+  audioLevel?: number;
   className?: string;
 }
 
-export const VectorOrb: React.FC<VectorOrbProps> = ({ state, className = '' }) => {
+export const VectorOrb: React.FC<VectorOrbProps> = ({ state, audioLevel = 0, className = '' }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pointsRef = useRef<[number, number, number][]>([]);
+  const audioLevelRef = useRef(audioLevel);
+
+  useEffect(() => {
+    audioLevelRef.current = audioLevel;
+  }, [audioLevel]);
 
   useEffect(() => {
     fetch('/points.json')
@@ -144,12 +150,21 @@ export const VectorOrb: React.FC<VectorOrbProps> = ({ state, className = '' }) =
         if (state === 'idle') {
           glow = (Math.sin(i * 1.7 + time * 0.8) * 0.5 + 0.5) * 0.35 * sleepBreath;
         } else if (state === 'listening') {
-          if (Math.abs(y0) < 0.28) {
-            const voiceFreq = Math.sin(time * 14.0) * 0.7 + Math.sin(time * 26.0) * 0.3;
-            glow = (1.0 - Math.abs(y0) / 0.28) * (0.45 + 0.55 * Math.abs(voiceFreq)) * frontMask;
+          // Subtle, calm acoustic ripples - smooth harmonic undulation without noise
+          const rawLvl = audioLevelRef.current || 0.0;
+          // Noise gate: ignore room hiss below 0.04, then gently scale
+          const gatedLvl = rawLvl > 0.04 ? Math.min(1.0, (rawLvl - 0.04) * 1.6) : 0.0;
+
+          // Gentle voice ripple with slow, calm harmonics
+          const voicePulse = Math.sin(time * 4.2) * 0.5 + 0.5;
+          if (Math.abs(y0) < 0.26) {
+            glow = (1.0 - Math.abs(y0) / 0.26) * (0.25 + 0.35 * voicePulse + 0.25 * gatedLvl) * frontMask;
           }
-          if (Math.abs(y0) < 0.35) {
-            voiceWave = Math.sin(vx * 9.0 + time * 16.0) * 0.10 * (1.0 - Math.abs(y0) / 0.35);
+          if (Math.abs(y0) < 0.32) {
+            // Calm, low spatial frequency (vx * 3.2) and slow time (time * 4.0)
+            // Strictly bounded (max 0.055) so dots maintain orb geometry and never scatter
+            const waveAmp = 0.02 + gatedLvl * 0.035;
+            voiceWave = Math.sin(vx * 3.2 + time * 4.0) * waveAmp * (1.0 - Math.abs(y0) / 0.32);
           }
         } else if (state === 'transcribing') {
           const ringDist = Math.abs(vy * 0.866 + vz * 0.5 - ringY);

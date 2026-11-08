@@ -19,6 +19,7 @@ import { OrbState } from './components/WebpOrb';
 import { VectorOrb } from './components/VectorOrb';
 import { localTts } from './services/LocalTtsService';
 import { localStt } from './services/LocalSttService';
+import { ModelPromptDialog } from './components/ModelPromptDialog';
 
 export default function App() {
   // Connection and Settings
@@ -26,6 +27,11 @@ export default function App() {
   const [daemonPort, setDaemonPort] = useState(() => localStorage.getItem('voicy_port') || '9099');
   const [showSettings, setShowSettings] = useState(false);
   const [connected, setConnected] = useState(false);
+  const [isModelLoaded, setIsModelLoaded] = useState(() => localStt.isModelReady());
+  const [isModelLoading, setIsModelLoading] = useState(() => localStt.isModelLoading());
+  const [modelProgressPercent, setModelProgressPercent] = useState(0);
+  const [modelProgressStatus, setModelProgressStatus] = useState('');
+  const [showModelPrompt, setShowModelPrompt] = useState(false);
 
   // Client Status & Target
   const [clientEnabled, setClientEnabled] = useState(true);
@@ -52,6 +58,27 @@ export default function App() {
   useEffect(() => {
     isRecordingRef.current = isRecording;
   }, [isRecording]);
+
+  useEffect(() => {
+    localStt.onModelStatusChange((loaded) => {
+      setIsModelLoaded(loaded);
+      setIsModelLoading(localStt.isModelLoading());
+    });
+    localStt.onModelProgress((percent, status) => {
+      setModelProgressPercent(percent);
+      setModelProgressStatus(status);
+    });
+    const hasPrompted = sessionStorage.getItem('voicy_prompted_model');
+    if (!localStt.isModelReady() && !hasPrompted) {
+      sessionStorage.setItem('voicy_prompted_model', 'true');
+      setShowModelPrompt(true);
+    }
+  }, []);
+
+  const handleTriggerLoadModel = () => {
+    setIsModelLoading(true);
+    localStt.triggerLoadModel();
+  };
 
   // Transcript Display
   const [liveText, setLiveText] = useState('');
@@ -186,6 +213,11 @@ export default function App() {
   };
 
   const startRecording = () => {
+    if (!isModelLoaded && !localStt.isModelReady()) {
+      setLastAction('Load the model first');
+      setShowModelPrompt(true);
+      return;
+    }
     if (!clientEnabled) {
       setLastAction('Client disabled by daemon');
       return;
@@ -468,6 +500,29 @@ export default function App() {
         /* Settings Screen with Safe Areas */
         <div className="flex-1 flex flex-col justify-between px-6 py-4 space-y-6 overflow-y-auto">
           <div className="space-y-5">
+            {/* On-Device Whisper Model Loader */}
+            <div className="space-y-3">
+              <h2 className="text-xs font-semibold tracking-wider text-red-500 uppercase flex items-center gap-2">
+                <Cpu size={15} /> Sherpa Whisper ONNX Model
+              </h2>
+              <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-900 space-y-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-zinc-400">Model Status</span>
+                  <span className={"font-mono text-[11px] " + (isModelLoaded ? "text-emerald-400 font-semibold" : isModelLoading ? "text-amber-400" : "text-zinc-500")}>
+                    {isModelLoaded ? "Loaded & Active" : isModelLoading ? (modelProgressStatus || "Loading...") + " (" + modelProgressPercent + "%)" : "Not Loaded"}
+                  </span>
+                </div>
+                <button
+                  onClick={handleTriggerLoadModel}
+                  disabled={isModelLoaded || isModelLoading}
+                  className={"w-full py-2.5 px-4 rounded-lg text-xs font-semibold flex items-center justify-center space-x-2 transition-colors " + (isModelLoaded ? "bg-zinc-900 text-zinc-500 cursor-default" : isModelLoading ? "bg-amber-600/30 text-amber-300 border border-amber-600/50" : "bg-red-600 hover:bg-red-500 text-white shadow-lg shadow-red-950/50")}
+                >
+                  <Cpu size={14} />
+                  <span>{isModelLoaded ? "Model Loaded" : isModelLoading ? "Loading Model..." : "Load Model"}</span>
+                </button>
+              </div>
+            </div>
+
             {/* On-Device Engine Status */}
             <div className="space-y-3">
               <h2 className="text-xs font-semibold tracking-wider text-red-500 uppercase flex items-center gap-2">
@@ -590,6 +645,17 @@ export default function App() {
           </div>
         </div>
       )}
+      {/* Model Prompt Dialog */}
+      <ModelPromptDialog
+        isOpen={showModelPrompt && !isModelLoaded}
+        isLoading={isModelLoading}
+        progressPercent={modelProgressPercent}
+        progressStatus={modelProgressStatus}
+        onLoad={() => {
+          handleTriggerLoadModel();
+        }}
+        onClose={() => setShowModelPrompt(false)}
+      />
     </div>
   );
 }
