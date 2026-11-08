@@ -1,6 +1,12 @@
 package com.voicy.client
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
@@ -8,9 +14,58 @@ import androidx.activity.enableEdgeToEdge
 class MainActivity : TauriActivity() {
   private var voicyBridge: VoicyBridge? = null
 
+  private val testReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+      handleIntentAction(intent)
+    }
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+
+    val filter = IntentFilter().apply {
+      addAction("com.voicy.client.LOAD_MODEL")
+      addAction("com.voicy.client.TTS")
+      addAction("com.voicy.client.STOP_TTS")
+    }
+
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        registerReceiver(testReceiver, filter, Context.RECEIVER_EXPORTED)
+      } else {
+        registerReceiver(testReceiver, filter)
+      }
+    } catch (e: Throwable) {
+      e.printStackTrace()
+    }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handleIntentAction(intent)
+  }
+
+  private fun handleIntentAction(intent: Intent?) {
+    val action = intent?.action ?: intent?.getStringExtra("action") ?: return
+    Log.i("VoicyTest", "Handling intent/broadcast action: $action")
+    when (action) {
+      "com.voicy.client.LOAD_MODEL", "load_model" -> {
+        Log.i("VoicyTest", "Triggering loadModel via ADB")
+        voicyBridge?.loadModel()
+      }
+      "com.voicy.client.TTS", "tts" -> {
+        val text = intent?.getStringExtra("text") ?: "Voicy on-device speech test."
+        val voice = intent?.getStringExtra("voice") ?: "Alba"
+        Log.i("VoicyTest", "Triggering TTS via ADB: voice=$voice text=\"$text\"")
+        voicyBridge?.speak(text, voice, 1.0f, 1.0f)
+      }
+      "com.voicy.client.STOP_TTS", "stop_tts" -> {
+        Log.i("VoicyTest", "Stopping TTS via ADB")
+        voicyBridge?.stopSpeak()
+      }
+    }
   }
 
   override fun onWebViewCreate(webView: WebView) {
@@ -22,5 +77,15 @@ class MainActivity : TauriActivity() {
     }
     voicyBridge = VoicyBridge(this, webView)
     webView.addJavascriptInterface(voicyBridge!!, "AndroidVoicy")
+
+    // Handle any intent extras passed at launch
+    intent?.let { handleIntentAction(it) }
+  }
+
+  override fun onDestroy() {
+    super.onDestroy()
+    try {
+      unregisterReceiver(testReceiver)
+    } catch (_: Throwable) {}
   }
 }

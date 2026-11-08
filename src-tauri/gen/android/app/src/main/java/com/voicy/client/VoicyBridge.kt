@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import com.k2fsa.sherpa.onnx.*
@@ -160,6 +161,7 @@ class VoicyBridge(private val context: Context, private val webView: WebView) {
                 delay(60)
 
                 isPhononReady = nativeInitPhonon(phononDir.absolutePath)
+                Log.i("VoicyTest", "nativeInitPhonon result: $isPhononReady")
 
                 isInitialized = true
                 isLoading = false
@@ -192,7 +194,9 @@ class VoicyBridge(private val context: Context, private val webView: WebView) {
                 }
 
                 val activeVoice = if (voiceName.isBlank()) "Alba" else voiceName
+                Log.i("VoicyTest", "Synthesizing with voice '$activeVoice': \"$text\"")
                 val pcmBytes = nativeSynthesize(text, activeVoice)
+                Log.i("VoicyTest", "nativeSynthesize produced ${pcmBytes?.size ?: 0} bytes")
                 if (pcmBytes != null && pcmBytes.isNotEmpty()) {
                     playPcm(pcmBytes)
                 } else {
