@@ -2,6 +2,7 @@ package com.voicy.client
 
 import android.content.Context
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import com.k2fsa.sherpa.onnx.*
@@ -19,17 +20,48 @@ class VoicyBridge(private val context: Context, private val webView: WebView) {
     private var isTtsReady = false
 
     init {
-        tts = TextToSpeech(context) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.US
-                isTtsReady = true
+        initTts()
+    }
+
+    private fun initTts() {
+        try {
+            tts = TextToSpeech(context.applicationContext) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    val langResult = tts?.setLanguage(Locale.US)
+                    if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        tts?.setLanguage(Locale.getDefault())
+                    }
+                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {
+                            webView.post {
+                                webView.evaluateJavascript("window.onVoicyTtsStart && window.onVoicyTtsStart()", null)
+                            }
+                        }
+
+                        override fun onDone(utteranceId: String?) {
+                            webView.post {
+                                webView.evaluateJavascript("window.onVoicyTtsEnd && window.onVoicyTtsEnd()", null)
+                            }
+                        }
+
+                        override fun onError(utteranceId: String?) {
+                            webView.post {
+                                webView.evaluateJavascript("window.onVoicyTtsEnd && window.onVoicyTtsEnd()", null)
+                            }
+                        }
+                    })
+                    isTtsReady = true
+                }
             }
+        } catch (e: Throwable) {
+            e.printStackTrace()
         }
     }
 
-    private fun copyAssetWithProgress(assetPath: String, outFile: File, expectedBytes: Long, progressStart: Int, progressEnd: Int) {
+    private suspend fun copyAssetWithProgress(assetPath: String, outFile: File, expectedBytes: Long, progressStart: Int, progressEnd: Int) {
         if (outFile.exists() && outFile.length() >= expectedBytes && expectedBytes > 0) {
-            notifyProgress(progressEnd, "Ready " + outFile.name)
+            notifyProgress(progressEnd, "Loaded " + outFile.name)
+            delay(80)
             return
         }
         outFile.parentFile?.mkdirs()
@@ -46,12 +78,13 @@ class VoicyBridge(private val context: Context, private val webView: WebView) {
                         val pct = progressStart + ((bytesCopied.toFloat() / expectedBytes) * (progressEnd - progressStart)).toInt()
                         if (pct != lastReportedPct) {
                             lastReportedPct = pct
-                            notifyProgress(pct, "Loading " + outFile.name)
+                            notifyProgress(pct, "Extracting " + outFile.name)
                         }
                     }
                 }
             }
         }
+        notifyProgress(progressEnd, "Extracted " + outFile.name)
     }
 
     private fun notifyProgress(percent: Int, status: String) {
@@ -87,11 +120,13 @@ class VoicyBridge(private val context: Context, private val webView: WebView) {
                 val tokensFile = File(modelsDir, "distil-small.en-tokens.txt")
 
                 // Total sizes: tokens ~0.8MB, encoder ~103MB, decoder ~195MB
-                copyAssetWithProgress("models/sherpa-onnx/distil-small.en-tokens.txt", tokensFile, 835554L, 2, 8)
-                copyAssetWithProgress("models/sherpa-onnx/distil-small.en-encoder.int8.onnx", encoderFile, 102961431L, 8, 42)
-                copyAssetWithProgress("models/sherpa-onnx/distil-small.en-decoder.int8.onnx", decoderFile, 195079097L, 42, 92)
+                copyAssetWithProgress("models/sherpa-onnx/distil-small.en-tokens.txt", tokensFile, 835554L, 2, 10)
+                copyAssetWithProgress("models/sherpa-onnx/distil-small.en-encoder.int8.onnx", encoderFile, 102961431L, 10, 48)
+                copyAssetWithProgress("models/sherpa-onnx/distil-small.en-decoder.int8.onnx", decoderFile, 195079097L, 48, 88)
 
-                notifyProgress(95, "Initializing neural engine...")
+                notifyProgress(90, "Loading neural weights into memory...")
+                delay(120)
+                notifyProgress(95, "Initializing Sherpa Whisper engine...")
 
                 val config = OfflineRecognizerConfig(
                     featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
@@ -129,49 +164,79 @@ class VoicyBridge(private val context: Context, private val webView: WebView) {
 
     @JavascriptInterface
     fun speak(text: String, voiceName: String, rate: Float, pitch: Float) {
-        if (!isTtsReady || text.isBlank()) return
-        tts?.setSpeechRate(rate)
-        tts?.setPitch(pitch)
-        val selectedVoice = tts?.voices?.find { it.name.contains(voiceName, ignoreCase = true) }
-        if (selectedVoice != null) {
-            tts?.voice = selectedVoice
+        if (text.isBlank()) return
+        webView.post {
+            try {
+                if (!isTtsReady || tts == null) {
+                    initTts()
+                }
+                tts?.let { engine ->
+                    engine.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
+                    engine.setPitch(pitch.coerceIn(0.5f, 2.0f))
+                    if (voiceName.isNotBlank() && engine.voices != null) {
+                        val voice = engine.voices.find { it.name.contains(voiceName, ignoreCase = true) }
+                        if (voice != null) {
+                            engine.voice = voice
+                        }
+                    }
+                    val utteranceId = "voicy_${System.currentTimeMillis()}"
+                    val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+                    if (result != TextToSpeech.SUCCESS) {
+                        webView.evaluateJavascript("window.onVoicyTtsEnd && window.onVoicyTtsEnd()", null)
+                    }
+                }
+            } catch (e: Throwable) {
+                e.printStackTrace()
+                webView.evaluateJavascript("window.onVoicyTtsEnd && window.onVoicyTtsEnd()", null)
+            }
         }
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "voicy_utterance")
     }
 
     @JavascriptInterface
     fun stopSpeak() {
-        tts?.stop()
+        webView.post {
+            try {
+                tts?.stop()
+                webView.evaluateJavascript("window.onVoicyTtsEnd && window.onVoicyTtsEnd()", null)
+            } catch (e: Throwable) {
+                e.printStackTrace()
+            }
+        }
     }
 
     @JavascriptInterface
     fun transcribeAudioBase64(base64Pcm: String, sampleRate: Int) {
         scope.launch {
-            val rec = recognizer
-            if (rec == null || !isInitialized) {
-                webView.post {
-                    webView.evaluateJavascript("window.onVoicyModelError && window.onVoicyModelError('Load the model first')", null)
-                }
-                return@launch
-            }
-
             try {
-                val bytes = android.util.Base64.decode(base64Pcm, android.util.Base64.DEFAULT)
-                val floats = FloatArray(bytes.size / 2)
-                val buffer = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                for (i in floats.indices) {
-                    floats[i] = buffer.short.toFloat() / 32768.0f
+                val currentRecognizer = recognizer
+                if (currentRecognizer == null) {
+                    webView.post {
+                        webView.evaluateJavascript("window.onVoicyModelError && window.onVoicyModelError('Model not loaded yet')", null)
+                    }
+                    return@launch
                 }
 
-                val stream = rec.createStream()
-                stream.acceptWaveform(floats, sampleRate)
-                rec.decode(stream)
-                val result = rec.getResult(stream)
+                val pcmBytes = android.util.Base64.decode(base64Pcm, android.util.Base64.DEFAULT)
+                val sampleCount = pcmBytes.size / 2
+                val floatSamples = FloatArray(sampleCount)
+                for (i in 0 until sampleCount) {
+                    val low = pcmBytes[i * 2].toInt() and 0xFF
+                    val high = pcmBytes[i * 2 + 1].toInt()
+                    val sample16 = (high shl 8) or low
+                    floatSamples[i] = sample16.toFloat() / 32768.0f
+                }
+
+                val stream = currentRecognizer.createStream()
+                stream.acceptWaveform(floatSamples, sampleRate)
+                currentRecognizer.decode(stream)
+                val result = currentRecognizer.getResult(stream)
                 stream.release()
 
-                val text = result.text.trim().replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ")
+                val text = result.text.trim()
+                val safeText = text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ")
+
                 webView.post {
-                    webView.evaluateJavascript("window.onVoicyTranscript && window.onVoicyTranscript('$text')", null)
+                    webView.evaluateJavascript("window.onVoicyTranscript && window.onVoicyTranscript('$safeText')", null)
                 }
             } catch (e: Throwable) {
                 e.printStackTrace()

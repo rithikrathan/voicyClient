@@ -5,6 +5,13 @@ export interface TtsOptions {
   pitch?: number;
 }
 
+declare global {
+  interface Window {
+    onVoicyTtsStart?: () => void;
+    onVoicyTtsEnd?: () => void;
+  }
+}
+
 export class LocalTtsService {
   private isSynthesizing: boolean = false;
   private activeVoiceName: string = 'Alba';
@@ -42,12 +49,21 @@ export class LocalTtsService {
 
       // 1. AndroidVoicy native TTS bridge
       if (typeof window !== 'undefined' && window.AndroidVoicy?.speak) {
+        let isDone = false;
+        const finish = () => {
+          if (!isDone) {
+            isDone = true;
+            this.isSynthesizing = false;
+            resolve();
+          }
+        };
+
+        window.onVoicyTtsEnd = finish;
         window.AndroidVoicy.speak(text, voiceNameToUse, rate, pitch);
-        const approxDurationMs = Math.max(1200, (text.split(/\s+/).length / 3) * 1000);
-        setTimeout(() => {
-          this.isSynthesizing = false;
-          resolve();
-        }, approxDurationMs);
+
+        // Fallback safety timeout in case native TTS fails to call callback
+        const approxDurationMs = Math.max(3000, (text.split(/\s+/).length / 2) * 1000 + 2000);
+        setTimeout(finish, approxDurationMs);
         return;
       }
 

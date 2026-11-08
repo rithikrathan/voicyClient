@@ -63,6 +63,9 @@ export default function App() {
     localStt.onModelStatusChange((loaded) => {
       setIsModelLoaded(loaded);
       setIsModelLoading(localStt.isModelLoading());
+      if (loaded) {
+        setTimeout(() => setShowModelPrompt(false), 800);
+      }
     });
     localStt.onModelProgress((percent, status) => {
       setModelProgressPercent(percent);
@@ -80,9 +83,7 @@ export default function App() {
     localStt.triggerLoadModel();
   };
 
-  // Transcript Display
-  const [liveText, setLiveText] = useState('');
-  const [transcriptHistory, setTranscriptHistory] = useState<string[]>([]);
+  // Action and Voice State
   const [lastAction, setLastAction] = useState('Voicy Ready');
   const [activeVoice, setActiveVoice] = useState(() => localStorage.getItem('voicy_active_voice') || 'Alba');
   const [volume, setVolume] = useState(100);
@@ -196,20 +197,19 @@ export default function App() {
       return;
     }
     const cleanText = text.trim();
-    setLiveText('');
-    setTranscriptHistory((prev) => [cleanText, ...prev.slice(0, 19)]);
     setLastAction(`Transcribed: "${cleanText.slice(0, 24)}..."`);
     playSound('/sounds/delivered.mp3');
-    setActiveState('transcribing');
+    setActiveState('response');
+
+    // Talk back using the selected voice and TTS
+    localTts.speak(cleanText, { voice: activeVoice, volume }).finally(() => {
+      setActiveState('idle');
+    });
 
     // Deliver on-device transcribed text to voicyd daemon for typing/injection
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'DELIVER_TEXT', text: cleanText }));
     }
-
-    setTimeout(() => {
-      setActiveState('idle');
-    }, 850);
   };
 
   const startRecording = () => {
@@ -226,12 +226,9 @@ export default function App() {
     setIsRecording(true);
     setActiveState('listening');
     setLastAction('Listening (on-device)');
-    setLiveText('');
 
     localStt.start({
-      onPartial: (text) => {
-        setLiveText(text);
-      },
+      onPartial: () => {},
       onFinal: (text) => {
         setIsRecording(false);
         handleFinalTranscript(text);
@@ -266,7 +263,6 @@ export default function App() {
       setIsDiscarding(false);
       setDragDownY(0);
       setActiveState('idle');
-      setLiveText('');
       setLastAction('Discarded');
     }, 280);
   };
