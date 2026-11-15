@@ -13,7 +13,9 @@ import {
   SlidersHorizontal,
   Trash2,
   Cpu,
-  Play
+  Play,
+  VolumeX,
+  Square
 } from 'lucide-react';
 import { OrbState } from './components/WebpOrb';
 import { VectorOrb } from './components/VectorOrb';
@@ -56,6 +58,22 @@ export default function App() {
   const [phoneTtsEnabled, setPhoneTtsEnabled] = useState<boolean>(() => localStorage.getItem('voicy_phone_tts') === 'true');
   const [headsetMode, setHeadsetMode] = useState<'toggle' | 'ptt'>(() => (localStorage.getItem('voicy_headset_mode') as 'toggle' | 'ptt') || 'toggle');
   const [sttAvailable, setSttAvailable] = useState(true);
+  const [isTtsSpeaking, setIsTtsSpeaking] = useState(false);
+
+  const phoneTtsEnabledRef = useRef(phoneTtsEnabled);
+  useEffect(() => {
+    phoneTtsEnabledRef.current = phoneTtsEnabled;
+  }, [phoneTtsEnabled]);
+
+  const activeVoiceRef = useRef(activeVoice);
+  useEffect(() => {
+    activeVoiceRef.current = activeVoice;
+  }, [activeVoice]);
+
+  const volumeRef = useRef(volume);
+  useEffect(() => {
+    volumeRef.current = volume;
+  }, [volume]);
 
   // Mic and Gesture State
   const [isRecording, setIsRecording] = useState(false);
@@ -145,12 +163,32 @@ export default function App() {
 
   const favoriteVoices = ['Alba', 'Noa', 'Aldo', 'Teddy', 'Spencer', 'Alfie', 'Edwin', 'Hugh', 'Toby'];
 
-  // Sound effects
+  // Pre-instantiated audio pool to prevent first-play latency / clipping
+  const audioPoolRef = useRef<Record<string, HTMLAudioElement>>({});
+
+  useEffect(() => {
+    const sounds = ['/sounds/agentPop.mp3', '/sounds/delivered.mp3', '/sounds/discard.mp3', '/sounds/tts_start.wav'];
+    sounds.forEach((src) => {
+      try {
+        const audio = new Audio(src);
+        audio.preload = 'auto';
+        audioPoolRef.current[src] = audio;
+      } catch {}
+    });
+  }, []);
+
   const playSound = (src: string) => {
     try {
-      const audio = new Audio(src);
-      audio.volume = Math.max(0.1, Math.min(1.0, volume / 100));
-      audio.play().catch(() => {});
+      const cached = audioPoolRef.current[src];
+      if (cached) {
+        cached.currentTime = 0;
+        cached.volume = Math.max(0.1, Math.min(1.0, volume / 100));
+        cached.play().catch(() => {});
+      } else {
+        const audio = new Audio(src);
+        audio.volume = Math.max(0.1, Math.min(1.0, volume / 100));
+        audio.play().catch(() => {});
+      }
     } catch {}
   };
 
@@ -173,7 +211,7 @@ export default function App() {
         ws.onopen = () => {
           setConnected(true);
           setLastAction('Daemon connected');
-          ws.send(JSON.stringify({ type: 'SET_TTS_ROUTING', route_to_phone: phoneTtsEnabled }));
+          ws.send(JSON.stringify({ type: 'SET_TTS_ROUTING', route_to_phone: phoneTtsEnabledRef.current }));
         };
 
         ws.onmessage = (event) => {
@@ -198,12 +236,17 @@ export default function App() {
                   }
                   break;
                 case 'TTS_PROMPT':
-                  if (data.text && phoneTtsEnabled) {
-                    setActiveState('response');
-                    setLastAction(`Phone TTS: "${data.text.slice(0, 20)}..."`);
-                    localTts.speak(data.text, { voice: activeVoice, volume }).finally(() => {
-                      setActiveState('idle');
-                    });
+                  if (data.text) {
+                    playSound('/sounds/tts_start.wav');
+                    if (phoneTtsEnabledRef.current) {
+                      setActiveState('response');
+                      setIsTtsSpeaking(true);
+                      setLastAction(`Phone TTS: "${data.text.slice(0, 20)}..."`);
+                      localTts.speak(data.text, { voice: activeVoiceRef.current, volume: volumeRef.current }).finally(() => {
+                        setIsTtsSpeaking(false);
+                        setActiveState('idle');
+                      });
+                    }
                   }
                   break;
                 case 'ERROR':
@@ -377,8 +420,31 @@ export default function App() {
     localTts.setActiveVoiceName(voice);
   };
 
+  // Stop current active TTS playback
+  const handleStopTts = () => {
+    localTts.stop();
+    setIsTtsSpeaking(false);
+    setActiveState('idle');
+    setLastAction('TTS playback stopped');
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'STOP_TTS' }));
+    }
+  };
+
+  // Cancel & Clear the entire TTS speech queue
+  const handleQueueFree = () => {
+    localTts.stop();
+    setIsTtsSpeaking(false);
+    setActiveState('idle');
+    setLastAction('TTS queue cleared');
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'QUEUE_FREE' }));
+    }
+  };
+
   const testVoicePlayback = () => {
     setActiveState('response');
+    setIsTtsSpeaking(true);
     setLastAction(`Testing voice: ${activeVoice}`);
     localTts
       .speak(`Voicy on-device speech engine active with ${activeVoice} voice.`, {
@@ -386,6 +452,7 @@ export default function App() {
         volume
       })
       .then(() => {
+        setIsTtsSpeaking(false);
         setActiveState('idle');
       });
   };
@@ -434,6 +501,10 @@ export default function App() {
         <main className="flex-1 flex flex-col justify-between px-6 pt-2 pb-4 relative overflow-hidden">
           {/* Repositioned Vector Orb - Brought down closer to the mic */}
           <div className="w-full flex-1 min-h-[220px] max-h-[320px] relative flex items-center justify-center overflow-visible mt-2">
+            {/* TTS Synthesizing / Speaking Throbber Ring around VectorOrb */}
+            {(isTtsSpeaking || activeState === 'response') && (
+              <div className="absolute w-64 h-64 rounded-full border-2 border-red-500/20 border-t-red-500 border-r-red-500/60 animate-spin pointer-events-none" />
+            )}
             <VectorOrb state={activeState} />
           </div>
 
@@ -453,6 +524,11 @@ export default function App() {
               {/* Model Loading Throbber Ring around Mic */}
               {isModelLoading && (
                 <div className="absolute w-32 h-32 rounded-full border-2 border-red-500/20 border-t-red-500 animate-spin pointer-events-none" />
+              )}
+
+              {/* TTS Processing Throbber Ring around Mic */}
+              {(isTtsSpeaking || activeState === 'response') && (
+                <div className="absolute w-36 h-36 rounded-full border-2 border-dashed border-red-500/50 animate-[spin_3s_linear_infinite] pointer-events-none" />
               )}
 
               <button
@@ -507,56 +583,88 @@ export default function App() {
             {lastAction}
           </div>
 
-          {/* Bottom Action Key Bar with /btw Mode Toggle and Action Keys */}
-          <div className="w-full grid grid-cols-5 gap-1.5 pt-2 pb-6 px-1">
-            <button
-              onClick={() => {
-                const nextBtw = !isBtwMode;
-                setIsBtwMode(nextBtw);
-                localStorage.setItem('voicy_is_btw', String(nextBtw));
-                setLastAction(`/btw Mode: ${nextBtw ? 'ON' : 'OFF'}`);
-              }}
-              className={`py-3 rounded-xl border font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition ${
-                isBtwMode
-                  ? 'bg-red-600/25 border-red-500 text-red-400 shadow-[0_0_12px_rgba(239,68,68,0.4)]'
-                  : 'bg-zinc-950 border-zinc-900 hover:border-zinc-800 text-zinc-500'
-              }`}
-            >
-              <span className={`text-[11px] font-black ${isBtwMode ? 'text-red-400' : 'text-zinc-500'}`}>/btw</span>
-              <span className="text-[9px] uppercase tracking-wider">{isBtwMode ? 'ON' : 'OFF'}</span>
-            </button>
+          {/* Action Controls: Dual-Row Layout */}
+          <div className="w-full flex flex-col gap-2 pt-1 pb-4 px-1">
+            {/* Top / Secondary Layer: TTS & Playback Controls */}
+            <div className="w-full grid grid-cols-2 gap-2">
+              <button
+                onClick={handleStopTts}
+                className={`py-2 px-3 rounded-xl border font-mono text-xs flex items-center justify-center gap-2 active:scale-95 transition ${
+                  isTtsSpeaking || activeState === 'response'
+                    ? 'bg-red-950/40 border-red-500/80 text-red-400 shadow-[0_0_12px_rgba(239,68,68,0.3)]'
+                    : 'bg-zinc-950 border-zinc-900 hover:border-zinc-800 text-zinc-400'
+                }`}
+                title="Cancel currently active speech immediately"
+              >
+                <Square size={13} className={isTtsSpeaking || activeState === 'response' ? 'text-red-400 fill-red-400' : 'text-zinc-500'} />
+                <span className="font-semibold tracking-wider text-[11px] uppercase">Stop Speech</span>
+              </button>
 
-            <button
-              onClick={() => sendRemoteKey('Enter', 'Enter')}
-              className="py-3 rounded-xl bg-zinc-950 border border-zinc-900 hover:border-zinc-800 active:border-red-600 text-zinc-300 font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition"
-            >
-              <CornerDownLeft size={14} className="text-zinc-400" />
-              <span className="text-[10px]">Enter</span>
-            </button>
+              <button
+                onClick={handleQueueFree}
+                className={`py-2 px-3 rounded-xl border font-mono text-xs flex items-center justify-center gap-2 active:scale-95 transition ${
+                  isTtsSpeaking || activeState === 'response'
+                    ? 'bg-red-950/60 border-red-500 text-white shadow-[0_0_15px_rgba(239,68,68,0.4)]'
+                    : 'bg-zinc-950 border-zinc-900 hover:border-zinc-800 text-zinc-400'
+                }`}
+                title="Stop current speech and clear upcoming queued jobs"
+              >
+                <VolumeX size={14} className={isTtsSpeaking || activeState === 'response' ? 'text-red-400' : 'text-zinc-500'} />
+                <span className="font-semibold tracking-wider text-[11px] uppercase">Queue Free</span>
+              </button>
+            </div>
 
-            <button
-              onClick={() => sendRemoteKey('Escape', 'Esc')}
-              className="py-3 rounded-xl bg-zinc-950 border border-zinc-900 hover:border-zinc-800 active:border-red-600 text-zinc-300 font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition"
-            >
-              <span className="text-xs font-bold text-zinc-400">ESC</span>
-              <span className="text-[10px]">Abort</span>
-            </button>
+            {/* Bottom Primary Layer: Mode & Terminal Action Keys */}
+            <div className="w-full grid grid-cols-5 gap-1.5">
+              <button
+                onClick={() => {
+                  const nextBtw = !isBtwMode;
+                  setIsBtwMode(nextBtw);
+                  localStorage.setItem('voicy_is_btw', String(nextBtw));
+                  setLastAction(`/btw Mode: ${nextBtw ? 'ON' : 'OFF'}`);
+                }}
+                className={`py-3 rounded-xl border font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition ${
+                  isBtwMode
+                    ? 'bg-red-600/25 border-red-500 text-red-400 shadow-[0_0_12px_rgba(239,68,68,0.4)]'
+                    : 'bg-zinc-950 border-zinc-900 hover:border-zinc-800 text-zinc-500'
+                }`}
+              >
+                <span className={`text-[11px] font-black ${isBtwMode ? 'text-red-400' : 'text-zinc-500'}`}>/btw</span>
+                <span className="text-[9px] uppercase tracking-wider">{isBtwMode ? 'ON' : 'OFF'}</span>
+              </button>
 
-            <button
-              onClick={() => sendRemoteKey('Ctrl+C', 'Ctrl+C')}
-              className="py-3 rounded-xl bg-zinc-950 border border-zinc-900 hover:border-zinc-800 active:border-red-600 text-zinc-300 font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition"
-            >
-              <XOctagon size={14} className="text-red-500" />
-              <span className="text-[10px]">Ctrl+C</span>
-            </button>
+              <button
+                onClick={() => sendRemoteKey('Enter', 'Enter')}
+                className="py-3 rounded-xl bg-zinc-950 border border-zinc-900 hover:border-zinc-800 active:border-red-600 text-zinc-300 font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition"
+              >
+                <CornerDownLeft size={14} className="text-zinc-400" />
+                <span className="text-[10px]">Enter</span>
+              </button>
 
-            <button
-              onClick={() => sendRemoteKey('Alt+M', 'Alt+M')}
-              className="py-3 rounded-xl bg-zinc-950 border border-zinc-900 hover:border-zinc-800 active:border-red-600 text-zinc-300 font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition"
-            >
-              <SlidersHorizontal size={14} className="text-zinc-400" />
-              <span className="text-[10px]">Alt+M</span>
-            </button>
+              <button
+                onClick={() => sendRemoteKey('Escape', 'Esc')}
+                className="py-3 rounded-xl bg-zinc-950 border border-zinc-900 hover:border-zinc-800 active:border-red-600 text-zinc-300 font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition"
+              >
+                <span className="text-xs font-bold text-zinc-400">ESC</span>
+                <span className="text-[10px]">Abort</span>
+              </button>
+
+              <button
+                onClick={() => sendRemoteKey('Ctrl+C', 'Ctrl+C')}
+                className="py-3 rounded-xl bg-zinc-950 border border-zinc-900 hover:border-zinc-800 active:border-red-600 text-zinc-300 font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition"
+              >
+                <XOctagon size={14} className="text-red-500" />
+                <span className="text-[10px]">Ctrl+C</span>
+              </button>
+
+              <button
+                onClick={() => sendRemoteKey('Alt+M', 'Alt+M')}
+                className="py-3 rounded-xl bg-zinc-950 border border-zinc-900 hover:border-zinc-800 active:border-red-600 text-zinc-300 font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition"
+              >
+                <SlidersHorizontal size={14} className="text-zinc-400" />
+                <span className="text-[10px]">Alt+M</span>
+              </button>
+            </div>
           </div>
         </main>
       ) : (
