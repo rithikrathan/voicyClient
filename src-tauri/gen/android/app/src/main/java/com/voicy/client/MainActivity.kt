@@ -7,12 +7,14 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.KeyEvent
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 
 class MainActivity : TauriActivity() {
   private var voicyBridge: VoicyBridge? = null
+  private var webViewRef: WebView? = null
 
   private val testReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
@@ -28,6 +30,7 @@ class MainActivity : TauriActivity() {
       addAction("com.voicy.client.LOAD_MODEL")
       addAction("com.voicy.client.TTS")
       addAction("com.voicy.client.STOP_TTS")
+      addAction("com.voicy.client.TOGGLE_MIC")
     }
 
     try {
@@ -38,6 +41,32 @@ class MainActivity : TauriActivity() {
       }
     } catch (e: Throwable) {
       e.printStackTrace()
+    }
+  }
+
+  override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+    if (keyCode == KeyEvent.KEYCODE_HEADSETHOOK || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+      webViewRef?.evaluateJavascript("window.onHeadsetEvent && window.onHeadsetEvent('down');", null)
+      return true
+    }
+    return super.onKeyDown(keyCode, event)
+  }
+
+  override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+    if (keyCode == KeyEvent.KEYCODE_HEADSETHOOK || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+      webViewRef?.evaluateJavascript("window.onHeadsetEvent && window.onHeadsetEvent('up');", null)
+      return true
+    }
+    return super.onKeyUp(keyCode, event)
+  }
+
+  override fun onBackPressed() {
+    webViewRef?.evaluateJavascript("window.handleHardwareBack && window.handleHardwareBack();") { result ->
+      if (result != null && result.contains("true")) {
+        // Consumed by webview (closed settings)
+      } else {
+        super.onBackPressed()
+      }
     }
   }
 
@@ -65,11 +94,15 @@ class MainActivity : TauriActivity() {
         Log.i("VoicyTest", "Stopping TTS via ADB")
         voicyBridge?.stopSpeak()
       }
+      "com.voicy.client.TOGGLE_MIC", "toggle_mic" -> {
+        webViewRef?.evaluateJavascript("window.onHeadsetEvent && window.onHeadsetEvent('toggle');", null)
+      }
     }
   }
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    webViewRef = webView
     try {
       webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
     } catch (e: Throwable) {

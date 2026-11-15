@@ -19,7 +19,6 @@ import { OrbState } from './components/WebpOrb';
 import { VectorOrb } from './components/VectorOrb';
 import { localTts } from './services/LocalTtsService';
 import { localStt } from './services/LocalSttService';
-import { ModelPromptDialog } from './components/ModelPromptDialog';
 
 export default function App() {
   // Connection and Settings
@@ -31,11 +30,11 @@ export default function App() {
   const [isModelLoading, setIsModelLoading] = useState(() => localStt.isModelLoading());
   const [modelProgressPercent, setModelProgressPercent] = useState(0);
   const [modelProgressStatus, setModelProgressStatus] = useState('');
-  const [showModelPrompt, setShowModelPrompt] = useState(false);
 
   // Client Status & Target
   const [clientEnabled, setClientEnabled] = useState(true);
   const [target, setTarget] = useState<string>('window');
+  const [isBtwMode, setIsBtwMode] = useState<boolean>(() => localStorage.getItem('voicy_is_btw') === 'true');
 
   // Save Settings
   const saveHostSettings = (host: string, port: string) => {
@@ -48,6 +47,16 @@ export default function App() {
   // State Machine
   const [activeState, setActiveState] = useState<OrbState>('idle');
 
+  // Action and Voice State
+  const [lastAction, setLastAction] = useState('Voicy Ready');
+  const [activeVoice, setActiveVoice] = useState(() => localStorage.getItem('voicy_active_voice') || 'Alba');
+  const [volume, setVolume] = useState(100);
+
+  // Additional User Configurable Modes (Default: Phone TTS is OFF; audio plays on desktop only)
+  const [phoneTtsEnabled, setPhoneTtsEnabled] = useState<boolean>(() => localStorage.getItem('voicy_phone_tts') === 'true');
+  const [headsetMode, setHeadsetMode] = useState<'toggle' | 'ptt'>(() => (localStorage.getItem('voicy_headset_mode') as 'toggle' | 'ptt') || 'toggle');
+  const [sttAvailable, setSttAvailable] = useState(true);
+
   // Mic and Gesture State
   const [isRecording, setIsRecording] = useState(false);
   const [dragDownY, setDragDownY] = useState(0);
@@ -59,35 +68,77 @@ export default function App() {
     isRecordingRef.current = isRecording;
   }, [isRecording]);
 
+  // Headset event & Hardware Back handler binding
+  useEffect(() => {
+    (window as any).handleHardwareBack = () => {
+      if (showSettings) {
+        setShowSettings(false);
+        return 'true';
+      }
+      return 'false';
+    };
+
+    (window as any).onHeadsetEvent = (evt: 'down' | 'up' | 'toggle') => {
+      if (!clientEnabled) return;
+      if (evt === 'toggle') {
+        toggleRecording();
+      } else if (headsetMode === 'ptt') {
+        if (evt === 'down') {
+          if (!isRecordingRef.current) startRecording();
+        } else if (evt === 'up') {
+          if (isRecordingRef.current) stopRecording();
+        }
+      } else if (evt === 'down') {
+        toggleRecording();
+      }
+    };
+
+    return () => {
+      delete (window as any).handleHardwareBack;
+      delete (window as any).onHeadsetEvent;
+    };
+  }, [showSettings, clientEnabled, headsetMode, isModelLoaded]);
+
+  // Auto-load model on launch and automatically when page regains visibility/focus
   useEffect(() => {
     localStt.onModelStatusChange((loaded) => {
       setIsModelLoaded(loaded);
       setIsModelLoading(localStt.isModelLoading());
-      if (loaded) {
-        setTimeout(() => setShowModelPrompt(false), 800);
-      }
     });
     localStt.onModelProgress((percent, status) => {
       setModelProgressPercent(percent);
       setModelProgressStatus(status);
     });
-    const hasPrompted = sessionStorage.getItem('voicy_prompted_model');
-    if (!localStt.isModelReady() && !hasPrompted) {
-      sessionStorage.setItem('voicy_prompted_model', 'true');
-      setShowModelPrompt(true);
+
+    // Auto-load model immediately in the background
+    if (!localStt.isModelReady() && !localStt.isModelLoading()) {
+      setIsModelLoading(true);
+      localStt.triggerLoadModel();
     }
+
+    // Auto-reload models on resume/visibilitychange if dropped
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        if (!localStt.isModelReady() && !localStt.isModelLoading()) {
+          setIsModelLoading(true);
+          localStt.triggerLoadModel();
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', handleVisibilityChange);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', handleVisibilityChange);
+    };
   }, []);
 
   const handleTriggerLoadModel = () => {
     setIsModelLoading(true);
     localStt.triggerLoadModel();
   };
-
-  // Action and Voice State
-  const [lastAction, setLastAction] = useState('Voicy Ready');
-  const [activeVoice, setActiveVoice] = useState(() => localStorage.getItem('voicy_active_voice') || 'Alba');
-  const [volume, setVolume] = useState(100);
-  const [sttAvailable, setSttAvailable] = useState(true);
 
   // Refs for WebSocket
   const wsRef = useRef<WebSocket | null>(null);
@@ -122,6 +173,7 @@ export default function App() {
         ws.onopen = () => {
           setConnected(true);
           setLastAction('Daemon connected');
+          ws.send(JSON.stringify({ type: 'SET_TTS_ROUTING', route_to_phone: phoneTtsEnabled }));
         };
 
         ws.onmessage = (event) => {
@@ -137,19 +189,19 @@ export default function App() {
                   break;
                 case 'STATUS_UPDATE':
                   if (data.target !== undefined) {
-                    setTarget(data.target);
+                    setTarget(data.target || 'none');
                   }
                   break;
                 case 'TARGET_UPDATE':
                   if (data.target !== undefined) {
-                    setTarget(data.target);
+                    setTarget(data.target || 'none');
                   }
                   break;
                 case 'TTS_PROMPT':
-                  if (data.text) {
+                  if (data.text && phoneTtsEnabled) {
                     setActiveState('response');
-                    setLastAction(`TTS: "${data.text.slice(0, 20)}..."`);
-                    localTts.speak(data.text, { voice: activeVoice, volume }).then(() => {
+                    setLastAction(`Phone TTS: "${data.text.slice(0, 20)}..."`);
+                    localTts.speak(data.text, { voice: activeVoice, volume }).finally(() => {
                       setActiveState('idle');
                     });
                   }
@@ -190,32 +242,27 @@ export default function App() {
     };
   }, [daemonHost, daemonPort, activeVoice, volume]);
 
-  // Handle final transcribed text on device
+  // Handle final transcribed text on device (Delivered to daemon; NO local echo speech)
   const handleFinalTranscript = (text: string) => {
     if (!text || !text.trim()) {
       setActiveState('idle');
       return;
     }
     const cleanText = text.trim();
-    setLastAction(`Transcribed: "${cleanText.slice(0, 24)}..."`);
+    setLastAction(`Delivered: "${cleanText.slice(0, 24)}..."`);
     playSound('/sounds/delivered.mp3');
-    setActiveState('response');
-
-    // Talk back using the selected voice and TTS
-    localTts.speak(cleanText, { voice: activeVoice, volume }).finally(() => {
-      setActiveState('idle');
-    });
+    setActiveState('idle');
 
     // Deliver on-device transcribed text to voicyd daemon for typing/injection
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'DELIVER_TEXT', text: cleanText }));
+      wsRef.current.send(JSON.stringify({ type: 'DELIVER_TEXT', text: cleanText, is_btw: isBtwMode }));
+      wsRef.current.send(JSON.stringify({ type: 'CLIENT_STATE', state: 'IDLE' }));
     }
   };
 
   const startRecording = () => {
     if (!isModelLoaded && !localStt.isModelReady()) {
-      setLastAction('Load the model first');
-      setShowModelPrompt(true);
+      setLastAction('Model is loading...');
       return;
     }
     if (!clientEnabled) {
@@ -227,14 +274,24 @@ export default function App() {
     setActiveState('listening');
     setLastAction('Listening (on-device)');
 
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'CLIENT_STATE', state: 'LISTENING' }));
+    }
+
     localStt.start({
       onPartial: () => {},
       onFinal: (text) => {
         setIsRecording(false);
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: 'CLIENT_STATE', state: 'TRANSMITTING' }));
+        }
         handleFinalTranscript(text);
       },
       onError: (err) => {
         setLastAction(`STT notice: ${err}`);
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: 'CLIENT_STATE', state: 'IDLE' }));
+        }
       },
       onStateChange: (listening) => {
         if (!listening && !isRecordingRef.current) {
@@ -250,6 +307,10 @@ export default function App() {
     setActiveState('transcribing');
     setLastAction('Transcribing...');
 
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'CLIENT_STATE', state: 'TRANSMITTING' }));
+    }
+
     localStt.stop();
   };
 
@@ -257,6 +318,10 @@ export default function App() {
     setIsDiscarding(true);
     playSound('/sounds/discard.mp3');
     localStt.abort();
+
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'CLIENT_STATE', state: 'IDLE' }));
+    }
 
     setTimeout(() => {
       setIsRecording(false);
@@ -349,7 +414,7 @@ export default function App() {
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-zinc-950 border border-zinc-800 text-[11px] font-mono text-zinc-300">
               <Radio size={11} className={connected ? 'text-emerald-400' : 'text-zinc-600'} />
               <span>
-                {`Target: ${target.startsWith('%') ? target : target === 'none' ? 'clipboard' : 'window'}`}
+                {`Target: ${target && typeof target === 'string' && target.startsWith('%') ? target : (!target || target === 'none') ? 'clipboard' : 'window'}`}
               </span>
             </div>
 
@@ -366,18 +431,15 @@ export default function App() {
 
       {/* Main Screen Body */}
       {!showSettings ? (
-        <main className="flex-1 flex flex-col justify-between px-6 pt-0 pb-4 relative overflow-hidden">
-          {/* Top Vector Orb */}
-          <div className="w-full flex-1 min-h-[300px] relative flex items-center justify-center overflow-visible">
+        <main className="flex-1 flex flex-col justify-between px-6 pt-2 pb-4 relative overflow-hidden">
+          {/* Repositioned Vector Orb - Brought down closer to the mic */}
+          <div className="w-full flex-1 min-h-[220px] max-h-[320px] relative flex items-center justify-center overflow-visible mt-2">
             <VectorOrb state={activeState} />
           </div>
 
-          {/* Feed Area: Clean empty space, no transcript printing above the mic */}
-          <div className="w-full flex-1 min-h-[40px]" />
-
-          {/* Near-Center Section: Toggle Mic Button & Animated Trash Drop Zone (Elevated) */}
-          <div className="w-full flex flex-col items-center justify-center my-auto pt-1 pb-4 relative">
-            {/* Primary Toggle Mic Button */}
+          {/* Near-Center Section: Primary Mic Button & Trash Zone */}
+          <div className="w-full flex flex-col items-center justify-center my-auto pt-0 pb-3 relative">
+            {/* Primary Toggle Mic Button with Throbber Ring */}
             <div
               onTouchStart={handleTouchStart}
               onTouchMove={handleTouchMove}
@@ -388,9 +450,14 @@ export default function App() {
                 <div className="absolute w-32 h-32 rounded-full bg-red-600/20 animate-ping pointer-events-none" />
               )}
 
+              {/* Model Loading Throbber Ring around Mic */}
+              {isModelLoading && (
+                <div className="absolute w-32 h-32 rounded-full border-2 border-red-500/20 border-t-red-500 animate-spin pointer-events-none" />
+              )}
+
               <button
                 onClick={toggleRecording}
-                disabled={!clientEnabled || isDiscarding}
+                disabled={!clientEnabled || isDiscarding || isModelLoading}
                 style={{
                   transform: isDiscarding
                     ? 'translateY(120px) scale(0.15)'
@@ -403,8 +470,8 @@ export default function App() {
                     : 'none'
                 }}
                 className={`relative w-28 h-28 rounded-full flex items-center justify-center border-2 shadow-2xl active:scale-95 cursor-pointer ${
-                  !clientEnabled
-                    ? 'bg-zinc-950 border-zinc-800 text-zinc-700 cursor-not-allowed'
+                  !clientEnabled || isModelLoading
+                    ? 'bg-zinc-950 border-zinc-800 text-zinc-600 cursor-not-allowed'
                     : isRecording
                     ? 'bg-red-600 border-red-400 text-white shadow-[0_0_35px_rgba(239,68,68,0.6)] ring-4 ring-red-950'
                     : 'bg-zinc-950 border-zinc-800 hover:border-red-900/60 text-red-500 hover:text-red-400'
@@ -440,8 +507,25 @@ export default function App() {
             {lastAction}
           </div>
 
-          {/* Bottom Action Key Bar with Guaranteed System Nav Clearance */}
-          <div className="w-full grid grid-cols-4 gap-2 pt-2 pb-6 px-1">
+          {/* Bottom Action Key Bar with /btw Mode Toggle and Action Keys */}
+          <div className="w-full grid grid-cols-5 gap-1.5 pt-2 pb-6 px-1">
+            <button
+              onClick={() => {
+                const nextBtw = !isBtwMode;
+                setIsBtwMode(nextBtw);
+                localStorage.setItem('voicy_is_btw', String(nextBtw));
+                setLastAction(`/btw Mode: ${nextBtw ? 'ON' : 'OFF'}`);
+              }}
+              className={`py-3 rounded-xl border font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition ${
+                isBtwMode
+                  ? 'bg-red-600/25 border-red-500 text-red-400 shadow-[0_0_12px_rgba(239,68,68,0.4)]'
+                  : 'bg-zinc-950 border-zinc-900 hover:border-zinc-800 text-zinc-500'
+              }`}
+            >
+              <span className={`text-[11px] font-black ${isBtwMode ? 'text-red-400' : 'text-zinc-500'}`}>/btw</span>
+              <span className="text-[9px] uppercase tracking-wider">{isBtwMode ? 'ON' : 'OFF'}</span>
+            </button>
+
             <button
               onClick={() => sendRemoteKey('Enter', 'Enter')}
               className="py-3 rounded-xl bg-zinc-950 border border-zinc-900 hover:border-zinc-800 active:border-red-600 text-zinc-300 font-mono text-xs flex flex-col items-center justify-center gap-1 active:scale-95 transition"
@@ -595,6 +679,55 @@ export default function App() {
               </div>
             </div>
 
+            {/* Headset and TTS Routing Modes */}
+            <div className="space-y-3">
+              <h2 className="text-xs font-semibold tracking-wider text-red-500 uppercase flex items-center gap-2">
+                <SlidersHorizontal size={15} /> Interaction & Audio Routing
+              </h2>
+              <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-900 space-y-4">
+                {/* Phone TTS Output Toggle */}
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-xs font-medium text-zinc-300">Play Daemon TTS on Phone</div>
+                    <div className="text-[10px] text-zinc-500 font-mono">Process prompts locally using on-device Phonon</div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      const nextVal = !phoneTtsEnabled;
+                      setPhoneTtsEnabled(nextVal);
+                      localStorage.setItem('voicy_phone_tts', String(nextVal));
+                      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                        wsRef.current.send(JSON.stringify({ type: 'SET_TTS_ROUTING', route_to_phone: nextVal }));
+                      }
+                    }}
+                    className={`px-3 py-1 rounded-full text-xs font-mono font-semibold transition ${
+                      phoneTtsEnabled ? 'bg-red-600 text-white' : 'bg-zinc-800 text-zinc-400'
+                    }`}
+                  >
+                    {phoneTtsEnabled ? 'ENABLED' : 'DISABLED'}
+                  </button>
+                </div>
+
+                {/* Headset Button Mode Toggle */}
+                <div className="flex items-center justify-between pt-2 border-t border-zinc-900">
+                  <div>
+                    <div className="text-xs font-medium text-zinc-300">Headset Button Behavior</div>
+                    <div className="text-[10px] text-zinc-500 font-mono">Single click toggle vs Hold push-to-talk</div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      const nextMode = headsetMode === 'toggle' ? 'ptt' : 'toggle';
+                      setHeadsetMode(nextMode);
+                      localStorage.setItem('voicy_headset_mode', nextMode);
+                    }}
+                    className="px-3 py-1 rounded-full text-xs font-mono font-semibold bg-zinc-900 border border-zinc-800 text-red-400"
+                  >
+                    {headsetMode === 'toggle' ? 'CLICK TOGGLE' : 'PUSH TO TALK'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
             {/* Volume Slider */}
             <div className="space-y-2">
               <h3 className="text-xs font-semibold tracking-wider text-red-500 uppercase flex items-center gap-2">
@@ -624,17 +757,6 @@ export default function App() {
           </div>
         </div>
       )}
-      {/* Model Prompt Dialog */}
-      <ModelPromptDialog
-        isOpen={showModelPrompt && !isModelLoaded}
-        isLoading={isModelLoading}
-        progressPercent={modelProgressPercent}
-        progressStatus={modelProgressStatus}
-        onLoad={() => {
-          handleTriggerLoadModel();
-        }}
-        onClose={() => setShowModelPrompt(false)}
-      />
     </div>
   );
 }
