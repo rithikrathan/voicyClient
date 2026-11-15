@@ -2,8 +2,11 @@ package com.voicy.client
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.Build
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -32,6 +35,66 @@ class VoicyBridge(private val context: Context, private val webView: WebView) {
     private var isLoading = false
     private var currentAudioTrack: AudioTrack? = null
     private var isPhononReady = false
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus = false
+
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        Log.i("VoicyAudio", "AudioFocus change: $focusChange")
+    }
+
+    @JavascriptInterface
+    fun requestMediaPause() {
+        try {
+            if (audioManager == null) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val playbackAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(playbackAttributes)
+                    .setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener(audioFocusListener)
+                    .build()
+                audioFocusRequest = request
+                val res = audioManager.requestAudioFocus(request)
+                hasAudioFocus = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+                Log.i("VoicyAudio", "Requested transient audio focus: granted=$hasAudioFocus")
+            } else {
+                @Suppress("DEPRECATION")
+                val res = audioManager.requestAudioFocus(
+                    audioFocusListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+                )
+                hasAudioFocus = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+                Log.i("VoicyAudio", "Requested legacy transient audio focus: granted=$hasAudioFocus")
+            }
+        } catch (e: Throwable) {
+            e.printStackTrace()
+        }
+    }
+
+    @JavascriptInterface
+    fun abandonMediaPause() {
+        try {
+            if (audioManager == null) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let {
+                    audioManager.abandonAudioFocusRequest(it)
+                    audioFocusRequest = null
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(audioFocusListener)
+            }
+            hasAudioFocus = false
+            Log.i("VoicyAudio", "Abandoned audio focus, unpausing background media.")
+        } catch (e: Throwable) {
+            e.printStackTrace()
+        }
+    }
 
     private suspend fun copyAssetWithProgress(assetPath: String, outFile: File, expectedBytes: Long, progressStart: Int, progressEnd: Int) {
         if (outFile.exists() && outFile.length() >= expectedBytes && expectedBytes > 0) {
@@ -184,6 +247,7 @@ class VoicyBridge(private val context: Context, private val webView: WebView) {
     @JavascriptInterface
     fun speak(text: String, voiceName: String, rate: Float, pitch: Float) {
         if (text.isBlank()) return
+        requestMediaPause()
         scope.launch {
             try {
                 if (!isPhononReady) {
@@ -200,12 +264,14 @@ class VoicyBridge(private val context: Context, private val webView: WebView) {
                 if (pcmBytes != null && pcmBytes.isNotEmpty()) {
                     playPcm(pcmBytes)
                 } else {
+                    abandonMediaPause()
                     webView.post {
                         webView.evaluateJavascript("window.onVoicyTtsEnd && window.onVoicyTtsEnd()", null)
                     }
                 }
             } catch (e: Throwable) {
                 e.printStackTrace()
+                abandonMediaPause()
                 webView.post {
                     webView.evaluateJavascript("window.onVoicyTtsEnd && window.onVoicyTtsEnd()", null)
                 }
@@ -249,6 +315,7 @@ class VoicyBridge(private val context: Context, private val webView: WebView) {
             track.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
                 override fun onMarkerReached(t: AudioTrack?) {
                     stopAudioTrack()
+                    abandonMediaPause()
                     webView.post {
                         webView.evaluateJavascript("window.onVoicyTtsEnd && window.onVoicyTtsEnd()", null)
                     }
@@ -282,6 +349,7 @@ class VoicyBridge(private val context: Context, private val webView: WebView) {
     @JavascriptInterface
     fun stopSpeak() {
         stopAudioTrack()
+        abandonMediaPause()
         webView.post {
             webView.evaluateJavascript("window.onVoicyTtsEnd && window.onVoicyTtsEnd()", null)
         }

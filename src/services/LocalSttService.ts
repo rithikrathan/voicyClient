@@ -27,6 +27,8 @@ declare global {
       speak(text: string, voiceName: string, rate: number, pitch: number): void;
       stopSpeak(): void;
       transcribeAudioBase64(base64Pcm: string, sampleRate: number): void;
+      requestMediaPause(): void;
+      abandonMediaPause(): void;
     };
     onVoicyModelReady?: (model: string) => void;
     onVoicyModelError?: (error: string) => void;
@@ -65,11 +67,17 @@ export class LocalSttService {
         }
       };
       window.onVoicyTranscript = (text: string) => {
+        if (typeof window !== 'undefined' && window.AndroidVoicy?.abandonMediaPause) {
+          window.AndroidVoicy.abandonMediaPause();
+        }
         if (!this.isAborted && text.trim()) {
           this.callbacks.onFinal?.(text.trim());
         }
       };
       window.onVoicyModelError = (err: string) => {
+        if (typeof window !== 'undefined' && window.AndroidVoicy?.abandonMediaPause) {
+          window.AndroidVoicy.abandonMediaPause();
+        }
         this.modelLoading = false;
         if (!this.isAborted) {
           this.callbacks.onError?.(err);
@@ -148,6 +156,10 @@ export class LocalSttService {
     this.callbacks = callbacks;
     this.isAborted = false;
     this.recordedChunks = [];
+
+    if (typeof window !== 'undefined' && window.AndroidVoicy?.requestMediaPause) {
+      window.AndroidVoicy.requestMediaPause();
+    }
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -271,6 +283,9 @@ export class LocalSttService {
   public abort() {
     this.isAborted = true;
     this.recordedChunks = [];
+    if (typeof window !== 'undefined' && window.AndroidVoicy?.abandonMediaPause) {
+      window.AndroidVoicy.abandonMediaPause();
+    }
     this.stop();
   }
 

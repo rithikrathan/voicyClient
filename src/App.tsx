@@ -503,7 +503,10 @@ export default function App() {
           <div className="w-full flex-1 min-h-[220px] max-h-[320px] relative flex items-center justify-center overflow-visible mt-2">
             {/* TTS Synthesizing / Speaking Throbber Ring around VectorOrb */}
             {(isTtsSpeaking || activeState === 'response') && (
-              <div className="absolute w-64 h-64 rounded-full border-2 border-red-500/20 border-t-red-500 border-r-red-500/60 animate-spin pointer-events-none" />
+              <>
+                <div className="absolute w-60 h-60 rounded-full border-4 border-red-500/20 border-t-red-500 border-r-red-500/70 animate-spin pointer-events-none" />
+                <div className="absolute w-72 h-72 rounded-full border border-dashed border-red-500/40 animate-[spin_6s_linear_infinite] pointer-events-none" />
+              </>
             )}
             <VectorOrb state={activeState} />
           </div>
@@ -528,7 +531,10 @@ export default function App() {
 
               {/* TTS Processing Throbber Ring around Mic */}
               {(isTtsSpeaking || activeState === 'response') && (
-                <div className="absolute w-36 h-36 rounded-full border-2 border-dashed border-red-500/50 animate-[spin_3s_linear_infinite] pointer-events-none" />
+                <>
+                  <div className="absolute w-36 h-36 rounded-full border-4 border-dashed border-red-500 animate-[spin_2s_linear_infinite] pointer-events-none shadow-[0_0_20px_rgba(239,68,68,0.5)]" />
+                  <div className="absolute w-44 h-44 rounded-full border border-red-500/30 animate-pulse pointer-events-none" />
+                </>
               )}
 
               <button

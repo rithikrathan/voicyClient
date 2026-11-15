@@ -18,6 +18,13 @@ export class LocalTtsService {
 
   constructor() {
     this.activeVoiceName = localStorage.getItem('voicy_active_voice') || 'Alba';
+    if (typeof window !== 'undefined') {
+      const originalEnd = window.onVoicyTtsEnd;
+      window.onVoicyTtsEnd = () => {
+        this.isSynthesizing = false;
+        if (originalEnd) originalEnd();
+      };
+    }
   }
 
   public isAvailable(): boolean {
