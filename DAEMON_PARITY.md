@@ -8,33 +8,29 @@
 
 ---
 
-## 1. Two Open Discussion Points (Confirm Before Coding)
+## 1. Confirmed Decisions
 
 1. **Speech-to-Text (STT) Mode**:
-   - Currently `LocalSttService.ts` captures Web Audio PCM, resamples to 16kHz, and calls `AndroidVoicy.transcribeAudioBase64(...)` once on `stop()`, running on-device Sherpa-ONNX Whisper and sending final text via `DELIVER_TEXT`.
-   - Meanwhile, the daemon already exposes `ACTION: "toggle"` and `ACTION: "cancel"` in `ws_server.rs` for desktop mic recording.
-   - Decision needed: Keep on-device Android Whisper as the primary dictation source while adding optional remote daemon-mic controls, and decide whether partial/streaming feedback is needed on Android.
+   - Keep on-device Sherpa-ONNX Whisper (`AndroidVoicy.transcribeAudioBase64` in `LocalSttService.ts`) as the phone's primary STT engine (100% offline, no Android OS `SpeechRecognizer` silence cut-offs or cloud dependency).
+   - **Do NOT** add remote desktop mic trigger controls (`toggle` / `cancel` for desktop recording) to the Android app.
 
-2. **`Stop Speech` & `Queue Free` Buttons Bug**:
-   - Confirmed in `src/App.tsx`: `handleStopTts()` and `handleQueueFree()` currently call `localTts.stop()` (stopping phone-side playback) and send `{ type: 'STOP_TTS' }` / `{ type: 'QUEUE_FREE' }`.
-   - `ws_server.rs` ignores both frames because `ClientInMessage` requires `{ type: 'ACTION', action: 'stop_tts' }` and `{ type: 'ACTION', action: 'queue_free' }`.
-   - Result: pressing `Stop Speech` or `Queue Free` on the phone stops phone TTS only, **not** desktop daemon Phonon TTS.
+2. **`Stop Speech` & `Queue Free` Buttons**:
+   - Fix `handleStopTts()` and `handleQueueFree()` in `src/App.tsx` so they stop **both** phone-local TTS (`localTts.stop()`) **and** desktop daemon Phonon TTS (`{ type: 'ACTION', action: 'stop_tts' }` and `{ type: 'ACTION', action: 'queue_free' }`).
 
 ---
 
 ## 2. Full Daemon <-> Client Feature Gaps
 
 ### A. Broken / Unwired WebSocket Messages
-- Fix `STOP_TTS` and `QUEUE_FREE` in `src/App.tsx` to send `{ type: 'ACTION', action: 'stop_tts' }` and `{ type: 'ACTION', action: 'queue_free' }`.
-- Handle `STATE_UPDATE` and `ACTION_RESULT` from `ws_server.rs` (and surface `ACTION_RESULT` responses so queries like `STATUS_FULL`, `LIST_VOICES`, `TARGET:LIST`, `MODEL`, `DATASET:STATUS` populate UI state).
+- Fix `STOP_TTS` and `QUEUE_FREE` in `src/App.tsx` to send `{ type: 'ACTION', action: 'stop_tts' }` and `{ type: 'ACTION', action: 'queue_free' }` alongside `localTts.stop()`.
+- Handle `STATE_UPDATE` and `ACTION_RESULT` from `ws_server.rs` (and update `ws_server.rs` to actually send `DaemonOutMessage::ActionResult` back to clients so queries like `STATUS_FULL`, `LIST_VOICES`, `TARGET:LIST`, `MODEL`, `DATASET:STATUS` populate UI state).
 - Fix `App.tsx` WebSocket `useEffect` dependencies (`[daemonHost, daemonPort, activeVoice, volume]` currently closes & reconnects the WebSocket on every volume/voice change).
 
 ### B. Target & Slot Control (`0–9` / `0..=255` + `--dictate`)
-- Expose primary target + slots (`0..=9` quick slots and `0..=255` support) via `TARGET:LIST`, `TARGET:<dest>`, `TARGET:<dest>:SLOT:<n>`, `TARGET:CLR_ALL`, and slot-scoped recording.
+- Expose primary target + slots (`0..=9` quick slots and `0..=255` support) via `TARGET:LIST`, `TARGET:<dest>`, `TARGET:<dest>:SLOT:<n>`, `TARGET:CLR_ALL`.
 - Support switching between tmux targeted delivery and desktop dictation (`--dictate`), instead of hardcoding `is_dictate: false` on `DELIVER_TEXT`.
 
-### C. Remote Daemon Recording, Status & Diagnostics
-- Wire `ACTION: "toggle"` / `"cancel"` (and `START` / `STOP` via `ACTION`) so the phone can control/cancel desktop daemon recording & in-flight transcription.
+### C. Daemon Status & Diagnostics (No Desktop Mic Trigger)
 - Fetch & display `STATUS_FULL`: daemon state (`recording`, `transcribing`, `typing`, `speaking`, `idle`), `client_mode_enabled`, process RSS/virtual memory, STT/TTS model memory, active Whisper model, TTS enabled/speaking status, and active desktop voice.
 
 ### D. STT Model & Dataset Controls
