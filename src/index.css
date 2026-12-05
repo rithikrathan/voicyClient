@@ -67,3 +67,29 @@ body {
 .animate-glow {
   animation: pulse-glow 2s ease-in-out infinite;
 }
+
+@keyframes drawer-arrow-wave {
+  0%, 100% {
+    transform: translateY(3px);
+    opacity: 0.28;
+  }
+  45% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+.animate-drawer-wave-1 {
+  animation: drawer-arrow-wave 1.6s ease-in-out infinite;
+  animation-delay: 0s;
+}
+
+.animate-drawer-wave-2 {
+  animation: drawer-arrow-wave 1.6s ease-in-out infinite;
+  animation-delay: 0.2s;
+}
+
+.animate-drawer-wave-3 {
+  animation: drawer-arrow-wave 1.6s ease-in-out infinite;
+  animation-delay: 0.4s;
+}

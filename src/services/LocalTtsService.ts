@@ -15,6 +15,7 @@ declare global {
 export class LocalTtsService {
   private isSynthesizing: boolean = false;
   private activeVoiceName: string = 'Alba';
+  private safetyTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
     this.activeVoiceName = localStorage.getItem('voicy_active_voice') || 'Alba';
@@ -60,6 +61,10 @@ export class LocalTtsService {
         const finish = () => {
           if (!isDone) {
             isDone = true;
+            if (this.safetyTimer !== null) {
+              clearTimeout(this.safetyTimer);
+              this.safetyTimer = null;
+            }
             this.isSynthesizing = false;
             resolve();
           }
@@ -70,7 +75,7 @@ export class LocalTtsService {
 
         // Fallback safety timeout in case native TTS fails to call callback
         const approxDurationMs = Math.max(3000, (text.split(/\s+/).length / 2) * 1000 + 2000);
-        setTimeout(finish, approxDurationMs);
+        this.safetyTimer = setTimeout(finish, approxDurationMs);
         return;
       }
 
@@ -79,6 +84,7 @@ export class LocalTtsService {
         const utterance = new SpeechSynthesisUtterance(text);
         utterance.rate = rate;
         utterance.pitch = pitch;
+        utterance.volume = Math.max(0, Math.min(1, (options.volume ?? 100) / 100));
         utterance.onend = () => {
           this.isSynthesizing = false;
           resolve();
@@ -97,6 +103,10 @@ export class LocalTtsService {
   }
 
   public stop(): void {
+    if (this.safetyTimer !== null) {
+      clearTimeout(this.safetyTimer);
+      this.safetyTimer = null;
+    }
     if (typeof window !== 'undefined' && window.AndroidVoicy?.stopSpeak) {
       window.AndroidVoicy.stopSpeak();
     }
@@ -108,6 +118,16 @@ export class LocalTtsService {
 
   public isSpeaking(): boolean {
     return this.isSynthesizing;
+  }
+
+  public getEngineInfo(): { label: string; isNativePhonon: boolean } {
+    if (typeof window !== 'undefined' && Boolean(window.AndroidVoicy?.speak)) {
+      return { label: 'On-Device Phonon 31M (Native)', isNativePhonon: true };
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      return { label: 'Web SpeechSynthesis (Fallback)', isNativePhonon: false };
+    }
+    return { label: 'Unavailable', isNativePhonon: false };
   }
 }
 

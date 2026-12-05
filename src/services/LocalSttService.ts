@@ -1,6 +1,6 @@
 // On-Device Sherpa-ONNX Whisper STT Service for Voicy Client
-// Captures mic audio via Web Audio API, resamples to 16kHz mono PCM,
-// and sends to the native AndroidVoicy bridge running our on-device Whisper model.
+// Captures mic audio via Web Audio API, forwards the actual capture sample
+// rate to the native AndroidVoicy bridge running our on-device Whisper model.
 
 export interface SttCallbacks {
   onPartial?: (text: string) => void;
@@ -48,6 +48,8 @@ export class LocalSttService {
   private scriptProcessor: ScriptProcessorNode | null = null;
   private audioContext: AudioContext | null = null;
   private recordedChunks: Float32Array[] = [];
+  private actualSampleRate: number = 16000;
+  private mediaPauseActive: boolean = false;
   private modelLoaded: boolean = false;
   private modelLoading: boolean = false;
   private modelReadyListeners: ((loaded: boolean) => void)[] = [];
@@ -67,17 +69,13 @@ export class LocalSttService {
         }
       };
       window.onVoicyTranscript = (text: string) => {
-        if (typeof window !== 'undefined' && window.AndroidVoicy?.abandonMediaPause) {
-          window.AndroidVoicy.abandonMediaPause();
-        }
-        if (!this.isAborted && text.trim()) {
+        this.abandonMediaPauseIfActive();
+        if (!this.isAborted) {
           this.callbacks.onFinal?.(text.trim());
         }
       };
       window.onVoicyModelError = (err: string) => {
-        if (typeof window !== 'undefined' && window.AndroidVoicy?.abandonMediaPause) {
-          window.AndroidVoicy.abandonMediaPause();
-        }
+        this.abandonMediaPauseIfActive();
         this.modelLoading = false;
         if (!this.isAborted) {
           this.callbacks.onError?.(err);
@@ -98,6 +96,18 @@ export class LocalSttService {
   private notifyModelListeners(loaded: boolean) {
     for (const l of this.modelReadyListeners) {
       l(loaded);
+    }
+  }
+
+  public isNativeBridgeAvailable(): boolean {
+    return typeof window !== 'undefined' && Boolean(window.AndroidVoicy);
+  }
+
+  private abandonMediaPauseIfActive() {
+    if (!this.mediaPauseActive) return;
+    this.mediaPauseActive = false;
+    if (typeof window !== 'undefined' && window.AndroidVoicy?.abandonMediaPause) {
+      window.AndroidVoicy.abandonMediaPause();
     }
   }
 
@@ -158,6 +168,7 @@ export class LocalSttService {
     this.recordedChunks = [];
 
     if (typeof window !== 'undefined' && window.AndroidVoicy?.requestMediaPause) {
+      this.mediaPauseActive = true;
       window.AndroidVoicy.requestMediaPause();
     }
 
@@ -174,6 +185,7 @@ export class LocalSttService {
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioCtx({ sampleRate: 16000 });
       this.audioContext = ctx;
+      this.actualSampleRate = ctx.sampleRate || 16000;
 
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
@@ -210,14 +222,15 @@ export class LocalSttService {
       };
       this.animFrameId = requestAnimationFrame(tick);
     } catch (e) {
-      callbacks.onError?.(String(e));
-      this.stop();
+      this.callbacks.onError?.(String(e));
+      this.abandonMediaPauseIfActive();
+      this.cleanupCapture();
     }
   }
 
-  public stop() {
+  private cleanupCapture() {
     this.isListeningActive = false;
-    if (this.animFrameId) {
+    if (this.animFrameId !== null) {
       cancelAnimationFrame(this.animFrameId);
       this.animFrameId = null;
     }
@@ -235,13 +248,17 @@ export class LocalSttService {
     }
     this.callbacks.onAudioLevel?.(0);
     this.callbacks.onStateChange?.(false);
+  }
+
+  public stop() {
+    this.cleanupCapture();
 
     if (this.isAborted) {
       this.recordedChunks = [];
       return;
     }
 
-    // Merge recorded 16kHz float samples into 16-bit PCM
+    // Merge recorded float samples into 16-bit PCM
     const totalSamples = this.recordedChunks.reduce((acc, c) => acc + c.length, 0);
     if (totalSamples === 0) {
       this.callbacks.onFinal?.('');
@@ -274,7 +291,7 @@ export class LocalSttService {
     const base64 = btoa(binary);
 
     if (window.AndroidVoicy) {
-      window.AndroidVoicy.transcribeAudioBase64(base64, 16000);
+      window.AndroidVoicy.transcribeAudioBase64(base64, this.actualSampleRate);
     } else {
       this.callbacks.onError?.('Native AndroidVoicy bridge not available');
     }
@@ -283,9 +300,7 @@ export class LocalSttService {
   public abort() {
     this.isAborted = true;
     this.recordedChunks = [];
-    if (typeof window !== 'undefined' && window.AndroidVoicy?.abandonMediaPause) {
-      window.AndroidVoicy.abandonMediaPause();
-    }
+    this.abandonMediaPauseIfActive();
     this.stop();
   }
 
@@ -300,7 +315,7 @@ export class LocalSttService {
   public getEngineInfo(): SttEngineInfo {
     return {
       name: 'On-Device Sherpa-ONNX Whisper Engine',
-      isAvailable: true,
+      isAvailable: this.isNativeBridgeAvailable(),
       permissionStatus: this.permissionStatus,
       language: this.language,
       isContinuous: false

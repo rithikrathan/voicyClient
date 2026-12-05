@@ -1,26 +1,45 @@
 import React, { useEffect, useRef } from 'react';
-import { OrbState } from './WebpOrb';
+import { OrbState } from '../types/voicy';
 
-interface VectorOrbProps {
+export interface VectorOrbProps {
   state: OrbState;
+  audioLevelRef?: React.MutableRefObject<number>;
   audioLevel?: number;
+  dragOffsetYRef?: React.MutableRefObject<number>;
+  isDraggingRef?: React.MutableRefObject<boolean>;
+  scaleMode?: 'button' | 'full';
   className?: string;
 }
 
-export const VectorOrb: React.FC<VectorOrbProps> = ({ state, audioLevel = 0, className = '' }) => {
+const N = 420;
+const TRAIL_LEN = 4;
+const REF_RADIUS = 115.0;
+const ORB_COLOR = '#ef4444';
+const TWO_PI = Math.PI * 2;
+
+export const VectorOrb: React.FC<VectorOrbProps> = ({
+  state,
+  audioLevelRef,
+  audioLevel = 0,
+  dragOffsetYRef,
+  isDraggingRef,
+  scaleMode = 'button',
+  className = '',
+}) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pointsRef = useRef<[number, number, number][]>([]);
-  const audioLevelRef = useRef(audioLevel);
+  const fallbackAudioRef = useRef(audioLevel);
+  const startTimeRef = useRef<number>(performance.now());
 
   useEffect(() => {
-    audioLevelRef.current = audioLevel;
+    fallbackAudioRef.current = audioLevel;
   }, [audioLevel]);
 
   useEffect(() => {
     fetch('/points.json')
       .then((res) => res.json())
       .then((data) => {
-        if (Array.isArray(data) && data.length === 420) {
+        if (Array.isArray(data) && data.length === N) {
           pointsRef.current = data;
         }
       })
@@ -33,14 +52,56 @@ export const VectorOrb: React.FC<VectorOrbProps> = ({ state, audioLevel = 0, cla
     const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
-    let animId: number;
-    let startTime = performance.now();
+    let animId = 0;
+
+    // Zero-allocation per-frame buffers. Allocated exactly once per mount.
+    const ox = new Float32Array(N);
+    const oy = new Float32Array(N);
+    const velX = new Float32Array(N);
+    const velY = new Float32Array(N);
+    const histX = new Float32Array(N * TRAIL_LEN);
+    const histY = new Float32Array(N * TRAIL_LEN);
+    const inertia = new Float32Array(N);
+    const flockPhase = new Float32Array(N);
+
+    // Projected frame data (avoids allocating 420 objects every frame).
+    const projX = new Float32Array(N);
+    const projY = new Float32Array(N);
+    const projR = new Float32Array(N);
+    const projA = new Float32Array(N);
+    const projVz = new Float32Array(N);
+
+    let histInit = false;
+    let prevDragY = dragOffsetYRef?.current ?? 0;
+
+    // Deterministic per-dot boid personality traits (computed once).
+    for (let i = 0; i < N; i++) {
+      const seed = Math.sin(i * 12.9898) * 43758.5453;
+      inertia[i] = 0.55 + 0.8 * (seed - Math.floor(seed));
+      flockPhase[i] = ((i % 13) - 6) * 0.14;
+    }
 
     const resize = () => {
-      canvas.width = canvas.clientWidth * window.devicePixelRatio;
-      canvas.height = canvas.clientHeight * window.devicePixelRatio;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const cssW = rect.width || canvas.clientWidth || 1;
+      const cssH = rect.height || canvas.clientHeight || 1;
+      const w = Math.max(1, Math.round(cssW * dpr));
+      const h = Math.max(1, Math.round(cssH * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      // Never let stale trail history draw corner-to-center streaks.
+      histInit = false;
     };
     resize();
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(resize);
+      observer.observe(canvas);
+    }
     window.addEventListener('resize', resize);
 
     const render = () => {
@@ -49,12 +110,17 @@ export const VectorOrb: React.FC<VectorOrbProps> = ({ state, audioLevel = 0, cla
         return;
       }
 
-      const now = performance.now();
-      const time = (now - startTime) / 1000.0;
-
       const dpr = window.devicePixelRatio || 1;
       const width = canvas.width / dpr;
       const height = canvas.height / dpr;
+      // Guard zero-size frames so typed arrays never receive NaN.
+      if (width < 4 || height < 4) {
+        animId = requestAnimationFrame(render);
+        return;
+      }
+
+      const now = performance.now();
+      const time = (now - startTimeRef.current) / 1000.0;
 
       ctx.save();
       ctx.scale(dpr, dpr);
@@ -62,7 +128,12 @@ export const VectorOrb: React.FC<VectorOrbProps> = ({ state, audioLevel = 0, cla
 
       const centerX = width / 2;
       const centerY = height / 2;
-      const R = Math.min(width, height) * 0.44;
+      const R = Math.min(width, height) * (scaleMode === 'full' ? 0.44 : 0.36);
+
+      // Proportional shrinking keeps the orb crisp inside the record button.
+      const orbScale = Math.max(0.42, Math.min(1.0, R / REF_RADIUS));
+      const baseDotR = 2.1 * orbScale;
+      const strokeW = Math.max(0.32, 0.7 * orbScale);
 
       // Closed harmonic rotations (seamless at 60fps)
       let yaw = time * 0.8;
@@ -120,11 +191,32 @@ export const VectorOrb: React.FC<VectorOrbProps> = ({ state, audioLevel = 0, cla
       const sinYaw = Math.sin(yaw);
 
       const pList = pointsRef.current;
-      const hasPts = pList.length === 420;
-      const projected: { x: number; y: number; r: number; a: number; vz: number }[] = [];
+      const hasPts = pList.length === N;
 
-      for (let i = 0; i < 420; i++) {
-        const y0 = hasPts ? pList[i][1] : 1.0 - (2.0 * (i + 0.5)) / 420.0;
+      // Ref-driven live audio level: no React re-render per frame.
+      const rawLvlRaw = audioLevelRef ? audioLevelRef.current : fallbackAudioRef.current;
+      const rawLvl = rawLvlRaw || 0.0;
+
+      // Swipe physics input.
+      const curDragY = dragOffsetYRef?.current ?? 0;
+      const dragging = isDraggingRef?.current ?? false;
+      let dragDelta = curDragY - prevDragY;
+      prevDragY = curDragY;
+      dragDelta = Math.max(-24, Math.min(24, dragDelta));
+      const dragSpeed = Math.abs(dragDelta);
+      const swipeActive = dragSpeed > 0.05;
+
+      const kSpring = dragging ? 0.095 : 0.19;
+      const damping = dragging ? 0.78 : 0.74;
+      const maxOffset = R * 0.55;
+      const firstFrame = !histInit;
+      let energySum = 0.0;
+
+      ctx.strokeStyle = ORB_COLOR;
+      ctx.lineCap = 'round';
+
+      for (let i = 0; i < N; i++) {
+        const y0 = hasPts ? pList[i][1] : 1.0 - (2.0 * (i + 0.5)) / N;
         const r0 = hasPts ? 0.0 : Math.sqrt(Math.max(0.001, 1.0 - y0 * y0));
         const th0 = hasPts ? 0.0 : i * 2.39996323;
         const px0 = hasPts ? pList[i][0] : r0 * Math.cos(th0);
@@ -150,8 +242,7 @@ export const VectorOrb: React.FC<VectorOrbProps> = ({ state, audioLevel = 0, cla
         if (state === 'idle') {
           glow = (Math.sin(i * 1.7 + time * 0.8) * 0.5 + 0.5) * 0.35 * sleepBreath;
         } else if (state === 'listening') {
-          // Dynamic harmonic undulation with amplified sine ripples
-          const rawLvl = audioLevelRef.current || 0.0;
+          // Dynamic harmonic undulation with amplified sine ripples.
           const gatedLvl = rawLvl > 0.03 ? Math.min(1.0, (rawLvl - 0.03) * 2.2) : 0.0;
 
           const voicePulse = Math.sin(time * 5.8) * 0.5 + 0.5;
@@ -183,10 +274,51 @@ export const VectorOrb: React.FC<VectorOrbProps> = ({ state, audioLevel = 0, cla
         const baseVx = vx * (1.0 + ringRelief) * sleepScale;
         const baseVy = (vy + voiceWave) * (1.0 + ringRelief) * sleepScale;
 
-        const px3D = centerX + baseVx * R;
-        const py3D = centerY - baseVy * R;
+        const targetX = centerX + baseVx * R;
+        const targetY = centerY - baseVy * R;
 
-        const baseDotR = 2.1;
+        // Swipe wake impulse: dots lag opposite to the translated button.
+        if (swipeActive) {
+          velY[i] -= dragDelta * 0.42 * inertia[i];
+          velX[i] +=
+            dragDelta * flockPhase[i] * (0.6 + 0.4 * (1.0 - d)) * Math.sin(time * 6.0 + i);
+        }
+
+        // Elastic spring back toward the canonical sphere position.
+        velX[i] = (velX[i] - ox[i] * kSpring) * damping;
+        velY[i] = (velY[i] - oy[i] * kSpring) * damping;
+        ox[i] += velX[i];
+        oy[i] += velY[i];
+
+        if (ox[i] > maxOffset) {
+          ox[i] = maxOffset;
+        } else if (ox[i] < -maxOffset) {
+          ox[i] = -maxOffset;
+        }
+        if (oy[i] > maxOffset) {
+          oy[i] = maxOffset;
+        } else if (oy[i] < -maxOffset) {
+          oy[i] = -maxOffset;
+        }
+
+        // Snap residual jitter so the resting orb is rock-steady.
+        if (!dragging && Math.abs(curDragY) < 0.5) {
+          if (Math.abs(ox[i]) < 0.02) {
+            ox[i] = 0;
+            velX[i] = 0;
+          }
+          if (Math.abs(oy[i]) < 0.02) {
+            oy[i] = 0;
+            velY[i] = 0;
+          }
+        }
+
+        const drawX = targetX + ox[i];
+        const drawY = targetY + oy[i];
+
+        const dispSq = ox[i] * ox[i] + oy[i] * oy[i];
+        energySum += Math.sqrt(dispSq);
+
         const restDotR = (0.55 + 0.85 * d) * baseDotR;
         const dotR = restDotR * (1.0 + 0.75 * glow);
 
@@ -195,29 +327,75 @@ export const VectorOrb: React.FC<VectorOrbProps> = ({ state, audioLevel = 0, cla
         const sleepA = Math.max(0.10, Math.min(0.68, 0.14 + 0.22 * d + glow));
         const a = state === 'idle' ? sleepA : normalA;
 
-        projected.push({ x: px3D, y: py3D, r: dotR, a, vz });
+        projX[i] = drawX;
+        projY[i] = drawY;
+        projR[i] = dotR;
+        projA[i] = a;
+        projVz[i] = vz;
+
+        const base = i * TRAIL_LEN;
+        if (firstFrame) {
+          for (let k = 0; k < TRAIL_LEN; k++) {
+            histX[base + k] = drawX;
+            histY[base + k] = drawY;
+          }
+        } else {
+          for (let k = TRAIL_LEN - 1; k >= 1; k--) {
+            histX[base + k] = histX[base + k - 1];
+            histY[base + k] = histY[base + k - 1];
+          }
+          histX[base] = drawX;
+          histY[base] = drawY;
+
+          // Boid-like comet trails only while the dot is meaningfully displaced.
+          if (dispSq > 0.45) {
+            const disp = Math.sqrt(dispSq);
+            const trailBase = Math.min(0.55, 0.12 + disp * 0.05);
+            for (let k = TRAIL_LEN - 1; k >= 1; k--) {
+              const newer = base + k - 1;
+              const older = base + k;
+              const age = TRAIL_LEN - k;
+              ctx.globalAlpha = trailBase * (age / TRAIL_LEN);
+              ctx.lineWidth = Math.max(0.3, baseDotR * (0.45 + 0.18 * age));
+              ctx.beginPath();
+              ctx.moveTo(histX[older], histY[older]);
+              ctx.lineTo(histX[newer], histY[newer]);
+              ctx.stroke();
+            }
+          }
+        }
       }
 
-      // Constellation lattice lines
-      ctx.lineWidth = 0.7;
-      for (let i = 0; i < 399; i++) {
+      histInit = true;
+
+      const motionEnergy = Math.min(1.0, energySum / N / (R * 0.16));
+      const latticeScale = Math.max(0.25, 1.0 - motionEnergy * 0.75);
+
+      // Constellation lattice lines stretch with the displaced points.
+      ctx.globalAlpha = 1.0;
+      ctx.strokeStyle = ORB_COLOR;
+      ctx.lineWidth = strokeW;
+      for (let i = 0; i < N - 21; i++) {
         const j = i + 21;
-        if (projected[i].vz > -0.12 && projected[j].vz > -0.12) {
-          const lineA = Math.max(0.03, Math.min(0.18, 0.06 + 0.12 * ((projected[i].vz + projected[j].vz) * 0.5 + 0.12)));
-          ctx.strokeStyle = `rgba(239, 68, 68, ${lineA})`;
+        if (projVz[i] > -0.12 && projVz[j] > -0.12) {
+          const lineA = Math.max(
+            0.03,
+            Math.min(0.18, 0.06 + 0.12 * ((projVz[i] + projVz[j]) * 0.5 + 0.12))
+          );
+          ctx.globalAlpha = lineA * latticeScale;
           ctx.beginPath();
-          ctx.moveTo(projected[i].x, projected[i].y);
-          ctx.lineTo(projected[j].x, projected[j].y);
+          ctx.moveTo(projX[i], projY[i]);
+          ctx.lineTo(projX[j], projY[j]);
           ctx.stroke();
         }
       }
 
-      // Render points in exact #ef4444 theme
-      for (let i = 0; i < projected.length; i++) {
-        const pt = projected[i];
-        ctx.fillStyle = `rgba(239, 68, 68, ${pt.a})`;
+      // Render leading dots crisp in the exact #ef4444 theme.
+      ctx.fillStyle = ORB_COLOR;
+      for (let i = 0; i < N; i++) {
+        ctx.globalAlpha = projA[i];
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2);
+        ctx.arc(projX[i], projY[i], projR[i], 0, TWO_PI);
         ctx.fill();
       }
 
@@ -229,9 +407,10 @@ export const VectorOrb: React.FC<VectorOrbProps> = ({ state, audioLevel = 0, cla
 
     return () => {
       cancelAnimationFrame(animId);
+      if (observer) observer.disconnect();
       window.removeEventListener('resize', resize);
     };
-  }, [state]);
+  }, [state, scaleMode]);
 
   return <canvas ref={canvasRef} className={`w-full h-full block ${className}`} />;
 };
