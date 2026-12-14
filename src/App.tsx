@@ -85,7 +85,7 @@ export default function App() {
   const [isModelLoaded, setIsModelLoaded] = useState(() => localStt.isModelReady());
   const [isModelLoading, setIsModelLoading] = useState(() => localStt.isModelLoading());
   const [modelProgressPercent, setModelProgressPercent] = useState(0);
-  const [modelProgressStatus, setModelProgressStatus] = useState('');
+  const [, setModelProgressStatus] = useState('');
 
   // Client / delivery state
   const [clientEnabled, setClientEnabled] = useState(true);
@@ -99,10 +99,11 @@ export default function App() {
 
   // UI / orb state
   const [activeState, setActiveState] = useState<OrbState>('idle');
-  const [lastAction, setLastAction] = useState('Voicy Ready');
+  const [lastAction, setLastAction] = useState('');
   const [activeVoice, setActiveVoice] = useState(
     () => localStorage.getItem(STORAGE_KEYS.activeVoice) || 'Alba',
   );
+  const [useAndroidTts, setUseAndroidTts] = useState(() => localStorage.getItem('voicy_use_android_tts') === 'true');
   const [volume, setVolume] = useState(() => {
     const raw = localStorage.getItem(STORAGE_KEYS.volume);
     if (raw === null) return 100;
@@ -125,7 +126,7 @@ export default function App() {
   const [voicesCatalog, setVoicesCatalog] = useState<VoiceCatalogEntry[]>(() =>
     FAVORITE_VOICES.map((name) => ({ name, description: 'Bundled default voice' })),
   );
-  const [tmuxPanes, setTmuxPanes] = useState<TmuxPaneInfo[]>([]);
+  const [, setTmuxPanes] = useState<TmuxPaneInfo[]>([]);
   const [isSwitchingModel, setIsSwitchingModel] = useState(false);
 
   // Recording / gesture state
@@ -145,6 +146,8 @@ export default function App() {
   const volumeRef = useRef(volume);
   const isBtwRef = useRef(isBtwMode);
   const isRecordingRef = useRef(false);
+  const activeStateRef = useRef<OrbState>(activeState);
+  const isTtsSpeakingRef = useRef(isTtsSpeaking);
   const targetSelectionRef = useRef(targetSelection);
   const draftTextRef = useRef(draftText);
   const audioLevelRef = useRef(0);
@@ -183,6 +186,14 @@ export default function App() {
   useEffect(() => {
     isRecordingRef.current = isRecording;
   }, [isRecording]);
+
+  useEffect(() => {
+    activeStateRef.current = activeState;
+  }, [activeState]);
+
+  useEffect(() => {
+    isTtsSpeakingRef.current = isTtsSpeaking;
+  }, [isTtsSpeaking]);
 
   useEffect(() => {
     targetSelectionRef.current = targetSelection;
@@ -266,7 +277,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    setSttAvailable(localStt.isSupported());
+    setSttAvailable(localStt.isNativeBridgeAvailable());
   }, []);
 
   // Android hardware back button: close overlays in priority order.
@@ -322,16 +333,21 @@ export default function App() {
       setClientEnabled(enabled);
       if (!enabled) setLastAction('Client disabled by daemon');
     },
-    onStatusUpdate: (target, isBtw) => {
+    onStatusUpdate: (target) => {
       setPrimaryTarget(target);
-      isBtwRef.current = isBtw;
-      setIsBtwMode(isBtw);
       // TARGETS_UPDATE only follows ws target actions / connect, so refresh.
       void daemonRef.current?.fetchTargets();
     },
     onStateUpdate: (state) => {
       const mapped = normalizeOrbState(state);
-      if (mapped && !isRecordingRef.current) setActiveState(mapped);
+      if (
+        mapped &&
+        !isRecordingRef.current &&
+        !isTtsSpeakingRef.current &&
+        activeStateRef.current !== 'transcribing'
+      ) {
+        setActiveState(mapped);
+      }
     },
     onTargetsUpdate: (snapshot) => {
       setPrimaryTarget(snapshot.primary);
@@ -419,6 +435,7 @@ export default function App() {
   };
 
   const startRecording = () => {
+    if (activeStateRef.current === 'transcribing') return;
     if (!isModelLoaded && !localStt.isModelReady()) {
       setLastAction('Model is loading...');
       return;
@@ -521,6 +538,7 @@ export default function App() {
     if (isRecordingRef.current) {
       stopRecording();
     } else {
+      if (activeStateRef.current === 'transcribing') return;
       startRecording();
     }
   };
@@ -532,6 +550,15 @@ export default function App() {
 
   // Unified pointer gestures: swipe up sends, swipe down discards.
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (
+      !clientEnabled ||
+      isDiscarding ||
+      isModelLoading ||
+      isSendingAnim ||
+      activeStateRef.current === 'transcribing'
+    ) {
+      return;
+    }
     pointerStartYRef.current = e.clientY;
     wasSwipeGestureRef.current = false;
     try {
@@ -634,7 +661,12 @@ export default function App() {
   };
 
   const handleResend = () => {
-    const sent = daemonRef.current?.resend() ?? false;
+    const options = buildDeliveryOptions(targetSelectionRef.current);
+    const sent =
+      daemonRef.current?.resend({
+        isDictate: options.isDictate,
+        slot: options.slot,
+      }) ?? false;
     setLastAction(sent ? 'Resent last delivery' : 'Resend unavailable');
   };
 
@@ -733,42 +765,11 @@ export default function App() {
     void target.fetchTargets();
   };
 
-  const requireDaemon = (): DaemonClientApi => {
-    const target = daemonRef.current;
-    if (!target) throw new Error('Daemon not ready');
-    return target;
-  };
-
-  const handleSetPrimary = async (dest: string) => {
-    const result = await requireDaemon().setPrimaryTarget(dest);
-    if (!result.success) throw new Error(result.message || 'Failed to set primary target');
-    setLastAction(dest === 'none' ? 'Primary target cleared' : `Primary target: ${dest}`);
-  };
-
-  const handleSetSlot = async (slot: number, dest: string) => {
-    const result = await requireDaemon().setTargetSlot(slot, dest);
-    if (!result.success) throw new Error(result.message || `Failed to set slot ${slot}`);
-    setLastAction(`Slot ${slot}: ${dest}`);
-  };
-
-  const handleClearSlot = async (slot: number) => {
-    const result = await requireDaemon().clearTargetSlot(slot);
-    if (!result.success) throw new Error(result.message || `Failed to clear slot ${slot}`);
-    setLastAction(`Slot ${slot} cleared`);
-  };
-
-  const handleClearAll = async () => {
-    const result = await requireDaemon().clearAllTargets();
-    if (!result.success) throw new Error(result.message || 'Failed to clear targets');
-    setLastAction('All targets cleared');
-  };
-
   const handleTargetToggle = () => {
     const next = !isTargetMenuOpen;
     setIsTargetMenuOpen(next);
     if (next) {
       void daemonRef.current?.fetchTargets();
-      void daemonRef.current?.fetchTmuxPanes();
     }
   };
 
@@ -777,54 +778,86 @@ export default function App() {
     setTargetSelection(mode);
     setLastAction(
       mode.kind === 'dictate'
-        ? 'Delivery: --dictate'
+        ? 'Dictate'
         : mode.kind === 'slot'
-          ? `Delivery slot: ${mode.slot}`
-          : 'Delivery: primary target',
+          ? `Slot ${mode.slot}`
+          : 'Primary',
     );
   };
-
-  const handleTargetRefresh = () => {
-    void daemonRef.current?.fetchTargets();
-    void daemonRef.current?.fetchTmuxPanes();
-  };
-
-  const targetLabel =
-    targetSelection.kind === 'dictate'
-      ? '--dictate'
-      : targetSelection.kind === 'slot'
-        ? `S${targetSelection.slot}${slots[String(targetSelection.slot)] ? ` · ${slots[String(targetSelection.slot)]}` : ''}`
-        : primaryTarget && primaryTarget !== 'none'
-          ? primaryTarget
-          : 'primary';
 
   const isSendPopupArmed = dragY <= -65 || isSendingAnim;
   const isDiscardPopupArmed = dragY >= 65 || isDiscarding;
   const showSendPopup = dragY < -SWIPE_ACTIVATE_PX || isSendingAnim;
   const showDiscardPopup = dragY > SWIPE_ACTIVATE_PX || isDiscarding;
   const ttsEngineLabel = localTts.getEngineInfo().label;
+  const displayedAction = isModelLoading
+    ? `Loading Whisper · ${modelProgressPercent}%`
+    : lastAction;
+  const actionIsDelivered =
+    displayedAction.startsWith('Delivered') || displayedAction.startsWith('Resent');
+  const actionIsError =
+    displayedAction.startsWith('Error') ||
+    displayedAction.includes('failed') ||
+    displayedAction.includes('offline');
+  const actionIsLoading =
+    displayedAction.startsWith('Loading') || displayedAction.startsWith('Transcribing');
+  const actionDotClass = actionIsDelivered
+    ? 'bg-emerald-400 shadow-[0_0_6px_rgba(16,185,129,0.7)]'
+    : actionIsError
+      ? 'bg-red-500'
+      : actionIsLoading
+        ? 'bg-amber-400 animate-pulse'
+        : 'bg-zinc-400';
+  const actionTextClass = actionIsDelivered
+    ? 'text-emerald-300'
+    : actionIsError
+      ? 'text-red-400'
+      : actionIsLoading
+        ? 'text-amber-300'
+        : 'text-zinc-300';
 
   return (
-    <div className="flex flex-col h-[100dvh] w-screen bg-black text-white select-none overflow-hidden justify-between pt-[max(env(safe-area-inset-top,0px),12px)] pb-[max(env(safe-area-inset-bottom,0px),28px)]">
+    <div className="relative flex flex-col h-[100dvh] w-screen bg-black text-white select-none overflow-hidden justify-between pt-[max(env(safe-area-inset-top,0px),12px)] pb-[max(env(safe-area-inset-bottom,0px),12px)]">
       {/* Top Header */}
-      <header className="pt-3 pb-3 px-5 border-b border-zinc-900 bg-black/95 backdrop-blur z-30 shrink-0">
+      <header className="relative pt-2.5 pb-2.5 px-4 border-b border-white/[0.06] bg-black/95 backdrop-blur-md z-30 shrink-0">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <div
-              className={`w-2.5 h-2.5 shrink-0 rounded-full transition-colors ${
-                connected
-                  ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.7)]'
-                  : 'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.7)]'
-              }`}
-            />
-            <span className="font-black tracking-wider text-xs uppercase text-red-500">
-              VOICY <span className="text-zinc-600 font-normal">CLIENT</span>
-            </span>
+          <div className="flex min-w-0 items-center gap-2.5">
+            {!showSettings && (
+              <div
+                className={`w-2.5 h-2.5 shrink-0 rounded-full transition-colors ${
+                  connected
+                    ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.7)]'
+                    : 'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.7)]'
+                }`}
+              />
+            )}
+
+            {showSettings ? (
+              <>
+                <button
+                  onClick={() => {
+                    setShowSettings(false);
+                    setIsTargetMenuOpen(false);
+                    setIsDrawerOpen(false);
+                  }}
+                  className="flex min-w-[40px] min-h-[40px] shrink-0 items-center justify-center rounded-2xl border border-white/[0.08] bg-zinc-950 voicy-control text-zinc-300 hover:border-red-500/40 hover:text-red-400 active:scale-95 transition"
+                  aria-label="Back to main screen"
+                >
+                  <ArrowLeft size={18} />
+                </button>
+                <span className="truncate text-sm font-semibold tracking-wide text-white">
+                  Settings
+                </span>
+              </>
+            ) : (
+              <span className="shrink-0 font-black tracking-wider text-xs uppercase text-red-500">
+                VOICY
+              </span>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
             <TargetDropdown
-              connected={connected}
               isOpen={isTargetMenuOpen}
               onToggleOpen={handleTargetToggle}
               onClose={() => setIsTargetMenuOpen(false)}
@@ -832,32 +865,43 @@ export default function App() {
               onSelectDeliveryMode={handleSelectDeliveryMode}
               primaryTarget={primaryTarget}
               slots={slots}
-              tmuxPanes={tmuxPanes}
-              onRefreshTargets={handleTargetRefresh}
-              onSetPrimary={handleSetPrimary}
-              onSetSlot={handleSetSlot}
-              onClearSlot={handleClearSlot}
-              onClearAll={handleClearAll}
+              onRain={() => daemonRef.current?.sendKey({ key: 'rain' })}
             />
 
-            <button
-              onClick={() => {
-                setShowSettings(!showSettings);
-                setIsTargetMenuOpen(false);
-                setIsDrawerOpen(false);
-              }}
-              className="p-1.5 rounded-xl bg-zinc-950 border border-zinc-800 hover:border-red-900/50 text-zinc-400 hover:text-red-400 transition active:scale-95"
-              aria-label="Settings"
-            >
-              {showSettings ? <ArrowLeft size={16} /> : <Settings size={16} />}
-            </button>
+            {!showSettings && (
+              <button
+                onClick={() => {
+                  setShowSettings(true);
+                  setIsTargetMenuOpen(false);
+                  setIsDrawerOpen(false);
+                }}
+                className="flex min-w-[40px] min-h-[40px] items-center justify-center rounded-2xl border border-white/[0.08] bg-zinc-950 voicy-control text-zinc-300 hover:border-red-500/40 hover:text-red-400 active:scale-95 transition"
+                aria-label="Settings"
+              >
+                <Settings size={18} />
+              </button>
+            )}
           </div>
         </div>
+
+        {!showSettings && displayedAction && (
+          <div className="pointer-events-none absolute inset-x-0 -bottom-8 flex justify-center px-4">
+            <div
+              key={actionIsDelivered ? displayedAction : undefined}
+              className={`inline-flex min-h-[26px] max-w-full items-center gap-2 rounded-full border border-white/[0.08] bg-zinc-950/95 px-3 py-0.5 font-mono text-[11px] tabular-nums shadow-lg ${actionTextClass} ${
+                actionIsDelivered ? 'animate-peak-confirm' : ''
+              }`}
+            >
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${actionDotClass}`} />
+              <span className="min-w-0 truncate">{displayedAction}</span>
+            </div>
+          </div>
+        )}
       </header>
 
       {!showSettings ? (
         <>
-          <main className="flex-1 min-h-0 flex flex-col">
+          <main className="relative z-10 flex-1 min-h-0 flex flex-col">
             <TranscriptComposer
               text={draftText}
               onChange={(value) => {
@@ -869,15 +913,13 @@ export default function App() {
                 draftTextRef.current = '';
               }}
               isRecording={isRecording}
-              isBtwMode={isBtwMode}
-              targetLabel={targetLabel}
             />
 
-            {/* Record button zone */}
-            <div className="shrink-0 flex flex-col items-center justify-center pt-1 pb-1">
-              {/* Send paper rocket popup (directly above button) */}
+            {/* Record button zone positioned lower with floating z-20 popups & discard clearance */}
+            <div className="shrink-0 flex flex-col items-center justify-end pt-2 pb-12 relative">
+              {/* Send paper rocket popup floating directly above button */}
               <div
-                className={`pointer-events-none mb-3 flex flex-col items-center transition-all duration-200 ${
+                className={`pointer-events-none absolute -top-16 z-20 flex flex-col items-center gap-1 transition-all duration-200 ${
                   showSendPopup
                     ? 'opacity-100 scale-100 translate-y-0'
                     : 'opacity-0 scale-75 translate-y-2'
@@ -902,20 +944,13 @@ export default function App() {
                 onClick={handleRecordClick}
                 className="relative flex touch-none items-center justify-center"
               >
-                {isRecording && !isDiscarding && (
-                  <div className="pointer-events-none absolute h-32 w-32 rounded-full bg-red-600/20 animate-ping" />
-                )}
-
-                {isModelLoading && (
+                {isModelLoading ? (
                   <div className="pointer-events-none absolute h-32 w-32 rounded-full border-2 border-red-500/20 border-t-red-500 animate-spin" />
-                )}
-
-                {(isTtsSpeaking || activeState === 'response') && (
-                  <>
-                    <div className="pointer-events-none absolute h-36 w-36 rounded-full border-4 border-dashed border-red-500 animate-[spin_2s_linear_infinite] shadow-[0_0_20px_rgba(239,68,68,0.5)]" />
-                    <div className="pointer-events-none absolute h-44 w-44 rounded-full border border-red-500/30 animate-pulse" />
-                  </>
-                )}
+                ) : isRecording && !isDiscarding ? (
+                  <div className="pointer-events-none absolute h-32 w-32 rounded-full bg-red-600/20 animate-ping" />
+                ) : (isTtsSpeaking || activeState === 'response') ? (
+                  <div className="pointer-events-none absolute h-36 w-36 rounded-full border border-red-500/40 animate-pulse" />
+                ) : null}
 
                 <button
                   type="button"
@@ -927,19 +962,21 @@ export default function App() {
                         ? 'translateY(-95px) scale(0.75)'
                         : dragY !== 0
                           ? `translateY(${dragY}px) scale(${Math.max(0.72, 1 - Math.abs(dragY) / 220)})`
-                          : 'translateY(0) scale(1)',
+                          : undefined,
                     opacity: isDiscarding ? 0 : isSendingAnim ? 0.2 : 1,
                     transition:
                       isDiscarding || isSendingAnim
                         ? 'transform 240ms cubic-bezier(0.4, 0, 0.2, 1), opacity 220ms ease-out'
-                        : 'none',
+                        : dragY !== 0
+                          ? 'none'
+                          : 'transform 150ms ease-out',
                   }}
-                  className={`relative flex h-28 w-28 cursor-pointer items-center justify-center overflow-hidden rounded-full border-2 shadow-2xl ${
+                  className={`relative z-10 flex h-28 w-28 cursor-pointer items-center justify-center overflow-hidden rounded-full border-2 shadow-2xl active:scale-95 ${
                     !clientEnabled || isModelLoading
                       ? 'bg-black border-zinc-800 opacity-50 cursor-not-allowed'
                       : isRecording
-                        ? 'bg-black border-red-500 shadow-[0_0_35px_rgba(239,68,68,0.55)] ring-4 ring-red-950/80'
-                        : 'bg-black border-zinc-800 hover:border-red-900/60'
+                        ? 'voicy-orb-rim bg-black border-red-500 shadow-[0_0_35px_rgba(239,68,68,0.55)] ring-4 ring-red-950/80'
+                        : 'voicy-orb-rim bg-black border-zinc-800 hover:border-red-900/60'
                   }`}
                   aria-label="Record voice"
                 >
@@ -954,9 +991,9 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Trash can drop popup (directly below button) */}
+              {/* Trash can drop popup floating directly below button inside pb-16 discard zone */}
               <div
-                className={`pointer-events-none mt-3 flex flex-col items-center transition-all duration-200 ${
+                className={`pointer-events-none absolute bottom-0 z-20 flex flex-col items-center gap-1 transition-all duration-200 ${
                   showDiscardPopup
                     ? 'opacity-100 scale-100 translate-y-0'
                     : 'opacity-0 scale-75 -translate-y-2'
@@ -979,7 +1016,7 @@ export default function App() {
             isOpen={isDrawerOpen}
             onOpen={() => setIsDrawerOpen(true)}
             onClose={() => setIsDrawerOpen(false)}
-            lastAction={lastAction}
+            lastAction={displayedAction}
             connected={connected}
             clientEnabled={clientEnabled}
             isTtsSpeaking={isTtsSpeaking}
@@ -1003,19 +1040,58 @@ export default function App() {
         </>
       ) : (
         /* Settings screen with safe areas */
-        <div className="flex-1 flex flex-col justify-between px-6 py-4 space-y-6 overflow-y-auto">
+        <div className="relative z-10 flex-1 flex flex-col justify-between px-4 py-5 space-y-6 overflow-y-auto">
           <div className="space-y-5">
-            {/* On-Device Whisper Model Loader */}
+            {/* Daemon Host Settings (Topmost) */}
             <div className="space-y-3">
-              <h2 className="text-xs font-semibold tracking-wider text-red-500 uppercase flex items-center gap-2">
-                <Cpu size={15} /> Sherpa Whisper ONNX Model
+              <div className="flex items-center justify-between pb-2 border-b border-white/[0.06]">
+                <h2 className="text-xs font-semibold tracking-wider text-zinc-400 uppercase flex items-center gap-2">
+                  <Server size={15} /> Daemon
+                </h2>
+              </div>
+
+              <div className="voicy-surface rounded-2xl p-4">
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="col-span-2">
+                    <label className="text-xs font-medium text-zinc-400">
+                      Daemon Host
+                    </label>
+                    <input
+                      type="text"
+                      value={daemonHost}
+                      onChange={(e) => saveHostSettings(e.target.value, daemonPort)}
+                      className="w-full mt-1.5 min-h-[44px] px-3 bg-black border border-white/[0.08] rounded-xl text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-red-500"
+                      placeholder="192.168.1.50"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-medium text-zinc-400">
+                      Port
+                    </label>
+                    <input
+                      type="text"
+                      value={daemonPort}
+                      onChange={(e) => saveHostSettings(daemonHost, e.target.value)}
+                      className="w-full mt-1.5 min-h-[44px] px-3 bg-black border border-white/[0.08] rounded-xl text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-red-500"
+                      placeholder="9099"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Phone Whisper */}
+            <div className="space-y-3">
+              <h2 className="text-xs font-semibold tracking-wider text-zinc-400 uppercase flex items-center gap-2">
+                <Cpu size={15} /> Phone Whisper
               </h2>
-              <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-900 space-y-3">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-zinc-400">Model Status</span>
+              <div className="voicy-surface rounded-2xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-3 text-xs">
+                  <span className="text-zinc-300">Status</span>
                   <span
                     className={
-                      'font-mono text-[11px] ' +
+                      'truncate text-right font-mono text-[11px] ' +
                       (isModelLoaded
                         ? 'text-emerald-400 font-semibold'
                         : isModelLoading
@@ -1024,204 +1100,169 @@ export default function App() {
                     }
                   >
                     {isModelLoaded
-                      ? 'Loaded & Active'
+                      ? 'Ready'
                       : isModelLoading
-                        ? (modelProgressStatus || 'Loading...') +
-                          ' (' +
-                          modelProgressPercent +
-                          '%)'
-                        : 'Not Loaded'}
+                        ? `${modelProgressPercent}%`
+                        : 'Not loaded'}
                   </span>
                 </div>
+                {isModelLoading && (
+                  <div className="h-2 w-full rounded-full bg-black border border-white/[0.08] overflow-hidden">
+                    <div
+                      className="bg-red-600 h-full transition-all duration-300"
+                      style={{ width: `${modelProgressPercent}%` }}
+                    />
+                  </div>
+                )}
                 <button
                   onClick={handleTriggerLoadModel}
                   disabled={isModelLoaded || isModelLoading}
                   className={
-                    'w-full py-2.5 px-4 rounded-lg text-xs font-semibold flex items-center justify-center space-x-2 transition-colors ' +
+                    'w-full min-h-[42px] px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition ' +
                     (isModelLoaded
                       ? 'bg-zinc-900 text-zinc-500 cursor-default'
                       : isModelLoading
                         ? 'bg-amber-600/30 text-amber-300 border border-amber-600/50'
-                        : 'bg-red-600 hover:bg-red-500 text-white shadow-lg shadow-red-950/50')
+                        : 'bg-red-600 hover:bg-red-500 text-white shadow-lg shadow-red-950/50 active:scale-95')
                   }
                 >
                   <Cpu size={14} />
                   <span>
-                    {isModelLoaded
-                      ? 'Model Loaded'
-                      : isModelLoading
-                        ? 'Loading Model...'
-                        : 'Load Model'}
+                    {isModelLoaded ? 'Ready' : isModelLoading ? 'Loading…' : 'Load'}
                   </span>
                 </button>
               </div>
             </div>
 
-            {/* On-Device Engine Status */}
+            {/* Audio & Headset */}
             <div className="space-y-3">
-              <h2 className="text-xs font-semibold tracking-wider text-red-500 uppercase flex items-center gap-2">
-                <Cpu size={15} /> On-Device Processing Engine
+              <h2 className="text-xs font-semibold tracking-wider text-zinc-400 uppercase flex items-center gap-2">
+                <SlidersHorizontal size={15} /> Audio &amp; Headset
               </h2>
-              <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-900 space-y-2.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-zinc-400">STT Engine</span>
-                  <span
-                    className={`font-mono text-[11px] ${
-                      sttAvailable ? 'text-emerald-400' : 'text-amber-400'
-                    }`}
-                  >
-                    {sttAvailable
-                      ? 'On-Device Sherpa-ONNX Whisper'
-                      : 'Native Bridge Unavailable'}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-zinc-400">TTS Engine</span>
-                  <span className="font-mono text-[11px] text-emerald-400">{ttsEngineLabel}</span>
-                </div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-zinc-400">Data Boundary</span>
-                  <span className="font-mono text-[11px] text-zinc-400">
-                    Audio stays on device; text only
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Daemon telemetry, voices, models, datasets */}
-            <DaemonSettingsSection
-              connected={connected}
-              statusFull={daemonStatusFull}
-              modelsSnapshot={modelsSnapshot}
-              isSwitchingModel={isSwitchingModel}
-              voices={voicesCatalog}
-              activeVoice={activeVoice}
-              onSelectVoice={handleSelectVoice}
-              onTestVoice={testVoicePlayback}
-              onRefreshStatus={handleRefreshStatus}
-              onSelectModel={handleSelectModel}
-              onToggleDatasetAudio={handleToggleDatasetAudio}
-              onToggleDatasetText={handleToggleDatasetText}
-            />
-
-            {/* Daemon Host Settings */}
-            <div className="space-y-3">
-              <div className="flex items-center justify-between pb-2 border-b border-zinc-900">
-                <h2 className="text-xs font-semibold tracking-wider text-red-500 uppercase flex items-center gap-2">
-                  <Server size={15} /> Daemon Connection Settings
-                </h2>
-              </div>
-
-              <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-900 space-y-3">
-                <div>
-                  <label className="text-[10px] uppercase tracking-wider text-zinc-500 font-mono">
-                    Daemon IP Address / Host
-                  </label>
-                  <input
-                    type="text"
-                    value={daemonHost}
-                    onChange={(e) => saveHostSettings(e.target.value, daemonPort)}
-                    className="w-full mt-1.5 px-3 py-2 bg-black border border-zinc-800 rounded-lg text-xs font-mono text-red-400 focus:outline-none focus:border-red-600"
-                    placeholder="e.g. 192.168.1.50 or localhost"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-[10px] uppercase tracking-wider text-zinc-500 font-mono">
-                    Daemon WebSocket Port
-                  </label>
-                  <input
-                    type="text"
-                    value={daemonPort}
-                    onChange={(e) => saveHostSettings(daemonHost, e.target.value)}
-                    className="w-full mt-1.5 px-3 py-2 bg-black border border-zinc-800 rounded-lg text-xs font-mono text-red-400 focus:outline-none focus:border-red-600"
-                    placeholder="9099"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Headset and TTS Routing Modes */}
-            <div className="space-y-3">
-              <h2 className="text-xs font-semibold tracking-wider text-red-500 uppercase flex items-center gap-2">
-                <SlidersHorizontal size={15} /> Interaction & Audio Routing
-              </h2>
-              <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-900 space-y-4">
-                {/* Phone TTS Output Toggle */}
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="text-xs font-medium text-zinc-300">
-                      Play Daemon TTS on Phone
-                    </div>
-                    <div className="text-[10px] text-zinc-500 font-mono">
-                      Process prompts locally using on-device Phonon
-                    </div>
-                  </div>
+              <div className="voicy-surface rounded-2xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs font-medium text-zinc-200">Phone TTS</span>
                   <button
+                    type="button"
+                    role="switch"
+                    aria-checked={phoneTtsEnabled}
                     onClick={() => {
                       const nextVal = !phoneTtsEnabled;
                       setPhoneTtsEnabled(nextVal);
                       localStorage.setItem(STORAGE_KEYS.phoneTts, String(nextVal));
                       daemonRef.current?.setTtsRouting(nextVal);
                     }}
-                    className={`px-3 py-1 rounded-full text-xs font-mono font-semibold transition ${
-                      phoneTtsEnabled ? 'bg-red-600 text-white' : 'bg-zinc-800 text-zinc-400'
+                    className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors ${
+                      phoneTtsEnabled
+                        ? 'border-red-500/60 bg-red-600'
+                        : 'border-white/[0.12] bg-zinc-800'
                     }`}
                   >
-                    {phoneTtsEnabled ? 'ENABLED' : 'DISABLED'}
+                    <span
+                      className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                        phoneTtsEnabled ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
                   </button>
                 </div>
 
-                {/* Headset Button Mode Toggle */}
-                <div className="flex items-center justify-between pt-2 border-t border-zinc-900">
-                  <div>
-                    <div className="text-xs font-medium text-zinc-300">
-                      Headset Button Behavior
-                    </div>
-                    <div className="text-[10px] text-zinc-500 font-mono">
-                      Single click toggle vs Hold push-to-talk
-                    </div>
-                  </div>
+                <div className="flex items-center justify-between gap-3 pt-3 border-t border-white/[0.06]">
+                  <span className="text-xs font-medium text-zinc-200">Android TTS</span>
                   <button
+                    type="button"
+                    role="switch"
+                    aria-checked={useAndroidTts}
+                    onClick={() => {
+                      const next = !useAndroidTts;
+                      setUseAndroidTts(next);
+                      localStorage.setItem('voicy_use_android_tts', String(next));
+                    }}
+                    className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors ${
+                      useAndroidTts
+                        ? 'border-red-500/60 bg-red-600'
+                        : 'border-white/[0.12] bg-zinc-800'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                        useAndroidTts ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 pt-3 border-t border-white/[0.06]">
+                  <span className="text-xs font-medium text-zinc-200">
+                    Headset ({headsetMode === 'toggle' ? 'Toggle' : 'Hold'})
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={headsetMode === 'ptt'}
                     onClick={() => {
                       const nextMode = headsetMode === 'toggle' ? 'ptt' : 'toggle';
                       setHeadsetMode(nextMode);
                       localStorage.setItem(STORAGE_KEYS.headsetMode, nextMode);
                     }}
-                    className="px-3 py-1 rounded-full text-xs font-mono font-semibold bg-zinc-900 border border-zinc-800 text-red-400"
+                    className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors ${
+                      headsetMode === 'ptt'
+                        ? 'border-red-500/60 bg-red-600'
+                        : 'border-white/[0.12] bg-zinc-800'
+                    }`}
                   >
-                    {headsetMode === 'toggle' ? 'CLICK TOGGLE' : 'PUSH TO TALK'}
+                    <span
+                      className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                        headsetMode === 'ptt' ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
                   </button>
                 </div>
               </div>
             </div>
 
-            {/* Volume Slider */}
-            <div className="space-y-2">
-              <h3 className="text-xs font-semibold tracking-wider text-red-500 uppercase flex items-center gap-2">
-                <Volume2 size={15} /> Audio Volume ({volume}%)
+            {/* Volume */}
+            <div className="space-y-3">
+              <h3 className="text-xs font-semibold tracking-wider text-zinc-400 uppercase flex items-center gap-2">
+                <Volume2 size={15} /> Volume
               </h3>
-              <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-900">
-                <input
-                  type="range"
-                  min="0"
-                  max="100"
-                  value={volume}
-                  onChange={(e) => setVolume(Number(e.target.value))}
-                  className="w-full accent-red-600 cursor-pointer"
-                />
+              <div className="voicy-surface rounded-2xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    value={volume}
+                    onChange={(e) => setVolume(Number(e.target.value))}
+                    aria-label="Volume"
+                    className="w-full accent-red-600 cursor-pointer"
+                  />
+                  <span className="w-11 shrink-0 text-right text-xs font-mono tabular-nums text-zinc-300">
+                    {volume}%
+                  </span>
+                </div>
               </div>
             </div>
-          </div>
 
-          {/* Done Button */}
-          <div className="pt-4 border-t border-zinc-900 flex justify-center pb-6">
-            <button
-              onClick={() => setShowSettings(false)}
-              className="px-8 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-semibold text-xs tracking-wider uppercase active:scale-95 transition"
-            >
-              Done
-            </button>
+            {/* Daemon telemetry, voices, datasets (Info at bottom) */}
+            <div className="pb-6">
+              <DaemonSettingsSection
+                connected={connected}
+                statusFull={daemonStatusFull}
+                modelsSnapshot={modelsSnapshot}
+                isSwitchingModel={isSwitchingModel}
+                voices={voicesCatalog}
+                activeVoice={activeVoice}
+                onSelectVoice={handleSelectVoice}
+                onTestVoice={testVoicePlayback}
+                onRefreshStatus={handleRefreshStatus}
+                onSelectModel={handleSelectModel}
+                onToggleDatasetAudio={handleToggleDatasetAudio}
+                onToggleDatasetText={handleToggleDatasetText}
+                sttAvailable={sttAvailable}
+                ttsEngineLabel={ttsEngineLabel}
+                useAndroidTts={useAndroidTts}
+              />
+            </div>
           </div>
         </div>
       )}

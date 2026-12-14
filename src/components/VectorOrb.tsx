@@ -70,6 +70,7 @@ export const VectorOrb: React.FC<VectorOrbProps> = ({
     const projR = new Float32Array(N);
     const projA = new Float32Array(N);
     const projVz = new Float32Array(N);
+    const projDispSq = new Float32Array(N);
 
     let histInit = false;
     let prevDragY = dragOffsetYRef?.current ?? 0;
@@ -212,6 +213,12 @@ export const VectorOrb: React.FC<VectorOrbProps> = ({
       const firstFrame = !histInit;
       let energySum = 0.0;
 
+      // Sustained boid wake while a slow/paused swipe keeps the orb displaced.
+      const holdWake =
+        dragging && Math.abs(curDragY) > 6
+          ? Math.sign(curDragY) * Math.min(1.0, Math.abs(curDragY) / 70.0) * 0.55
+          : 0.0;
+
       ctx.strokeStyle = ORB_COLOR;
       ctx.lineCap = 'round';
 
@@ -278,10 +285,11 @@ export const VectorOrb: React.FC<VectorOrbProps> = ({
         const targetY = centerY - baseVy * R;
 
         // Swipe wake impulse: dots lag opposite to the translated button.
-        if (swipeActive) {
-          velY[i] -= dragDelta * 0.42 * inertia[i];
+        if (swipeActive || holdWake !== 0.0) {
+          const wake = dragDelta * 0.55 + holdWake;
+          velY[i] -= wake * inertia[i];
           velX[i] +=
-            dragDelta * flockPhase[i] * (0.6 + 0.4 * (1.0 - d)) * Math.sin(time * 6.0 + i);
+            wake * flockPhase[i] * (0.65 + 0.35 * (1.0 - d)) * Math.sin(time * 6.0 + i * 0.7);
         }
 
         // Elastic spring back toward the canonical sphere position.
@@ -332,6 +340,7 @@ export const VectorOrb: React.FC<VectorOrbProps> = ({
         projR[i] = dotR;
         projA[i] = a;
         projVz[i] = vz;
+        projDispSq[i] = dispSq;
 
         const base = i * TRAIL_LEN;
         if (firstFrame) {
@@ -346,23 +355,6 @@ export const VectorOrb: React.FC<VectorOrbProps> = ({
           }
           histX[base] = drawX;
           histY[base] = drawY;
-
-          // Boid-like comet trails only while the dot is meaningfully displaced.
-          if (dispSq > 0.45) {
-            const disp = Math.sqrt(dispSq);
-            const trailBase = Math.min(0.55, 0.12 + disp * 0.05);
-            for (let k = TRAIL_LEN - 1; k >= 1; k--) {
-              const newer = base + k - 1;
-              const older = base + k;
-              const age = TRAIL_LEN - k;
-              ctx.globalAlpha = trailBase * (age / TRAIL_LEN);
-              ctx.lineWidth = Math.max(0.3, baseDotR * (0.45 + 0.18 * age));
-              ctx.beginPath();
-              ctx.moveTo(histX[older], histY[older]);
-              ctx.lineTo(histX[newer], histY[newer]);
-              ctx.stroke();
-            }
-          }
         }
       }
 
@@ -371,23 +363,43 @@ export const VectorOrb: React.FC<VectorOrbProps> = ({
       const motionEnergy = Math.min(1.0, energySum / N / (R * 0.16));
       const latticeScale = Math.max(0.25, 1.0 - motionEnergy * 0.75);
 
-      // Constellation lattice lines stretch with the displaced points.
-      ctx.globalAlpha = 1.0;
-      ctx.strokeStyle = ORB_COLOR;
-      ctx.lineWidth = strokeW;
-      for (let i = 0; i < N - 21; i++) {
-        const j = i + 21;
-        if (projVz[i] > -0.12 && projVz[j] > -0.12) {
-          const lineA = Math.max(
-            0.03,
-            Math.min(0.18, 0.06 + 0.12 * ((projVz[i] + projVz[j]) * 0.5 + 0.12))
-          );
-          ctx.globalAlpha = lineA * latticeScale;
+      // All comet trails batched into TRAIL_LEN - 1 = 3 stroke calls.
+      if (motionEnergy > 0.01) {
+        ctx.strokeStyle = ORB_COLOR;
+        ctx.lineCap = 'round';
+        for (let k = TRAIL_LEN - 1; k >= 1; k--) {
+          const age = TRAIL_LEN - k;
+          ctx.globalAlpha = Math.min(0.45, 0.14 + motionEnergy * 0.35) * (age / TRAIL_LEN);
+          ctx.lineWidth = Math.max(0.32, baseDotR * (0.45 + 0.2 * age));
           ctx.beginPath();
-          ctx.moveTo(projX[i], projY[i]);
-          ctx.lineTo(projX[j], projY[j]);
+          for (let i = 0; i < N; i++) {
+            if (projDispSq[i] <= 0.45) continue;
+            const base = i * TRAIL_LEN;
+            ctx.moveTo(histX[base + k], histY[base + k]);
+            ctx.lineTo(histX[base + k - 1], histY[base + k - 1]);
+          }
           ctx.stroke();
         }
+      }
+
+      // Constellation lattice lines stretch with the displaced points, batched
+      // into 3 depth buckets.
+      const bucketAlphas = [0.05, 0.11, 0.17];
+      ctx.strokeStyle = ORB_COLOR;
+      ctx.lineWidth = strokeW;
+      for (let b = 0; b < 3; b++) {
+        ctx.globalAlpha = bucketAlphas[b] * latticeScale;
+        ctx.beginPath();
+        for (let i = 0; i < N - 21; i++) {
+          const j = i + 21;
+          if (projVz[i] <= -0.12 || projVz[j] <= -0.12) continue;
+          const avgZ = (projVz[i] + projVz[j]) * 0.5;
+          const bucket = avgZ < 0.15 ? 0 : avgZ < 0.55 ? 1 : 2;
+          if (bucket !== b) continue;
+          ctx.moveTo(projX[i], projY[i]);
+          ctx.lineTo(projX[j], projY[j]);
+        }
+        ctx.stroke();
       }
 
       // Render leading dots crisp in the exact #ef4444 theme.

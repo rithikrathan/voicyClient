@@ -10,13 +10,9 @@ import {
   Delete,
   Keyboard,
   Play,
-  RefreshCw,
   RotateCcw,
-  Settings,
-  SlidersHorizontal,
   Square,
   VolumeX,
-  X,
   XOctagon,
 } from 'lucide-react';
 import type { DaemonStatusFull, OrbState } from '../types/voicy';
@@ -48,56 +44,54 @@ interface KeyDef {
   key: string;
   label: string;
   icon?: ReactNode;
+  iconClass?: string;
 }
 
 const PRIMARY_KEYS: KeyDef[] = [
-  { key: 'Enter', label: 'Enter', icon: <CornerDownLeft size={14} /> },
-  { key: 'Escape', label: 'ESC', icon: <span className="text-[10px] font-bold">ESC</span> },
-  { key: 'C-c', label: 'Ctrl+C', icon: <XOctagon size={14} /> },
-  { key: 'M-m', label: 'Alt+M', icon: <SlidersHorizontal size={14} /> },
+  { key: 'Enter', label: 'Enter', icon: <CornerDownLeft size={15} /> },
+  { key: 'Escape', label: 'ESC', icon: <span className="text-[11px] font-bold">ESC</span> },
+  { key: 'C-c', label: 'Ctrl+C', icon: <XOctagon size={15} />, iconClass: 'text-red-400' },
+  { key: 'Tab', label: 'Tab', icon: <Keyboard size={15} /> },
 ];
 
 const EXTENDED_KEYS: KeyDef[] = [
-  { key: 'Tab', label: 'Tab', icon: <Keyboard size={14} /> },
+  { key: 'Space', label: 'Space', icon: <span className="text-[10px] font-bold">SPC</span> },
   { key: 'Backspace', label: 'Bksp', icon: <Delete size={14} /> },
   { key: 'Up', label: '↑', icon: <ArrowUp size={14} /> },
   { key: 'Down', label: '↓', icon: <ArrowDown size={14} /> },
   { key: 'Left', label: '←', icon: <ArrowLeft size={14} /> },
   { key: 'Right', label: '→', icon: <ArrowRight size={14} /> },
-  { key: 'C-d', label: 'Ctrl+D', icon: <span className="text-[10px] font-bold">^D</span> },
-  { key: 'C-z', label: 'Ctrl+Z', icon: <span className="text-[10px] font-bold">^Z</span> },
+  { key: 'C-d', label: 'Ctrl+D', icon: <span className="text-[11px] font-bold">^D</span> },
+  { key: 'C-z', label: 'Ctrl+Z', icon: <span className="text-[11px] font-bold">^Z</span> },
+  { key: 'C-l', label: 'Ctrl+L', icon: <span className="text-[11px] font-bold">^L</span> },
+  { key: 'C-u', label: 'Ctrl+U', icon: <span className="text-[11px] font-bold">^U</span> },
+  { key: 'Home', label: 'Home', icon: <span className="text-[10px] font-bold">HOME</span> },
+  { key: 'End', label: 'End', icon: <span className="text-[10px] font-bold">END</span> },
 ];
 
 export function ActionDrawer({
   isOpen,
   onOpen,
   onClose,
-  lastAction,
   connected,
   clientEnabled,
   isTtsSpeaking,
   activeState,
   isBtwMode,
   onToggleBtw,
-  isDictateMode,
-  onToggleDictate,
   onStopTts,
   onQueueFree,
   onResend,
   onSendKey,
   onSpeakDesktop,
-  daemonStatus,
-  onRefreshStatus,
-  onOpenSettings,
 }: ActionDrawerProps) {
+  const [showMoreKeys, setShowMoreKeys] = useState(false);
   const triggerStartY = useRef<number | null>(null);
   const handleStartY = useRef<number | null>(null);
   const [speakInput, setSpeakInput] = useState('');
 
   const speechActive = isTtsSpeaking || activeState === 'response';
   const keysDisabled = !clientEnabled || !connected;
-  const statusLabel = daemonStatus?.state || (connected ? 'connected' : 'offline');
-  const clientModeEnabled = daemonStatus?.client_mode_enabled;
 
   const handleTriggerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     triggerStartY.current = e.clientY;
@@ -139,33 +133,32 @@ export function ActionDrawer({
     setSpeakInput('');
   };
 
-  const keyButtonClass = `flex flex-col items-center justify-center gap-1 rounded-xl border py-2.5 font-mono transition active:scale-95 ${
-    keysDisabled
-      ? 'cursor-not-allowed border-zinc-900 bg-black text-zinc-700 opacity-50'
-      : 'border-zinc-900 bg-black text-zinc-300 hover:border-zinc-700 hover:text-white'
-  }`;
+  const controlStateClass = keysDisabled
+    ? 'cursor-not-allowed border-white/[0.06] bg-black text-zinc-600 opacity-50'
+    : 'border-white/[0.08] bg-black text-zinc-200 hover:border-zinc-700 hover:text-white';
 
-  const renderKey = (def: KeyDef) => (
+  const speakDisabled = !connected || !speakInput.trim();
+
+  const renderKey = (def: KeyDef, primary: boolean) => (
     <button
       key={def.key}
       type="button"
       disabled={keysDisabled}
       onClick={() => onSendKey(def.key, def.label)}
-      className={keyButtonClass}
+      className={`voicy-control flex flex-col items-center justify-center gap-1 border font-mono transition active:scale-95 ${
+        primary ? 'min-h-[48px] rounded-2xl text-xs font-medium' : 'min-h-[44px] rounded-xl text-xs'
+      } ${controlStateClass}`}
       title={def.label}
     >
-      <span className="text-zinc-400">{def.icon}</span>
-      <span className="text-[9px] tracking-wide">{def.label}</span>
+      <span className={def.iconClass ?? 'text-zinc-400'}>{def.icon}</span>
+      <span className="text-[11px] tracking-wide">{def.label}</span>
     </button>
   );
 
   return (
     <>
       {/* Closed trigger strip pinned to the bottom edge */}
-      <div className="w-full shrink-0 select-none">
-        <div className="px-6 pb-0.5 text-center text-[10px] font-mono text-zinc-600 truncate">
-          {lastAction}
-        </div>
+      <div className="flex w-full shrink-0 select-none flex-col items-center">
         <div
           role="button"
           tabIndex={0}
@@ -181,235 +174,158 @@ export function ActionDrawer({
               onOpen();
             }
           }}
-          className="flex w-full touch-none cursor-pointer flex-col items-center justify-end pt-0.5 pb-1 transition active:opacity-70"
+          className="flex min-h-[44px] w-full touch-none cursor-pointer flex-col items-center justify-end pt-1 pb-12 transition active:opacity-70"
         >
-          <div className="flex flex-col items-center -space-y-2.5">
-            <ChevronRight size={15} className="-rotate-90 text-zinc-500 animate-drawer-wave-3" />
-            <ChevronRight size={15} className="-rotate-90 text-zinc-500 animate-drawer-wave-2" />
-            <ChevronRight size={15} className="-rotate-90 text-zinc-500 animate-drawer-wave-1" />
+          <div className="flex flex-col items-center -space-y-2.5" aria-hidden="true">
+            <ChevronRight size={15} className="-rotate-90 text-zinc-400 animate-drawer-wave-3" />
+            <ChevronRight size={15} className="-rotate-90 text-zinc-400 animate-drawer-wave-2" />
+            <ChevronRight size={15} className="-rotate-90 text-zinc-400 animate-drawer-wave-1" />
           </div>
-          <span className="text-[9px] uppercase tracking-widest text-zinc-600">Actions</span>
         </div>
       </div>
 
       {isOpen && (
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
-          <style>{`@keyframes action-drawer-up { from { transform: translateY(100%); } to { transform: translateY(0); } }`}</style>
+          <div className="absolute inset-0 bg-black/80 backdrop-blur-sm" onClick={onClose} />
 
-          <div className="absolute inset-0 bg-black/75 backdrop-blur-sm" onClick={onClose} />
-
-          <div className="relative max-h-[82dvh] overflow-y-auto rounded-t-3xl border-t border-zinc-800 bg-zinc-950 px-5 pt-3 pb-[max(env(safe-area-inset-bottom,0px),20px)] shadow-[0_-12px_40px_rgba(0,0,0,0.85)] animate-[action-drawer-up_240ms_cubic-bezier(0.32,0.72,0,1)]">
+          <div className="relative max-h-[calc(100dvh_-_max(env(safe-area-inset-top,0px),24px)_-_16px)] overflow-y-auto rounded-t-3xl border-t border-white/[0.08] bg-zinc-950/95 px-4 pt-3 pb-[max(env(safe-area-inset-bottom,0px),16px)] shadow-[0_-16px_48px_rgba(0,0,0,0.9)] backdrop-blur-xl animate-action-drawer-up">
             {/* Swipe-down handle */}
             <div
               onPointerDown={handleSheetPointerDown}
               onPointerMove={handleSheetPointerMove}
               onPointerUp={handleSheetPointerUp}
               onPointerCancel={handleSheetPointerUp}
-              className="flex touch-none cursor-grab flex-col items-center pb-3 active:cursor-grabbing"
+              className="flex min-h-[28px] touch-none cursor-grab flex-col items-center justify-center pb-2 active:cursor-grabbing"
             >
               <div className="h-1.5 w-12 rounded-full bg-zinc-700" />
             </div>
 
-            {/* Header + live status pill */}
+            {/* Header */}
             <div className="flex items-center justify-between gap-3 pb-3">
-              <div className="flex min-w-0 items-center gap-2">
-                <h2 className="text-[11px] font-black uppercase tracking-widest text-zinc-300">
-                  Actions
-                </h2>
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[9px] font-mono uppercase tracking-wider ${
-                    connected
-                      ? 'border-emerald-900/70 bg-black text-emerald-400'
-                      : 'border-red-900/70 bg-black text-red-400'
-                  }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      connected ? 'bg-emerald-400 shadow-[0_0_6px_rgba(16,185,129,0.8)]' : 'bg-red-500'
-                    }`}
-                  />
-                  {statusLabel}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close action drawer"
-                className="rounded-lg border border-zinc-900 bg-black p-1 text-zinc-500 transition hover:text-zinc-200 active:scale-95"
-              >
-                <X size={14} />
-              </button>
+              <h2 className="text-sm font-semibold text-zinc-200">Actions</h2>
             </div>
 
-            {/* Section A — Speech & Delivery Modes */}
-            <div className="pb-4">
-              <h3 className="pb-2 text-[9px] font-mono uppercase tracking-widest text-zinc-600">
-                Speech &amp; Delivery
-              </h3>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={onStopTts}
-                  className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 font-mono text-[11px] font-semibold uppercase tracking-wider transition active:scale-95 ${
-                    speechActive
-                      ? 'border-red-800 bg-black text-red-400'
-                      : 'border-zinc-900 bg-black text-zinc-400 hover:border-zinc-700'
-                  }`}
-                >
-                  <Square size={13} className={speechActive ? 'fill-red-400 text-red-400' : 'text-zinc-500'} />
-                  Stop Speech
-                </button>
-                <button
-                  type="button"
-                  onClick={onQueueFree}
-                  className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 font-mono text-[11px] font-semibold uppercase tracking-wider transition active:scale-95 ${
-                    speechActive
-                      ? 'border-red-800 bg-black text-red-400'
-                      : 'border-zinc-900 bg-black text-zinc-400 hover:border-zinc-700'
-                  }`}
-                >
-                  <VolumeX size={13} className={speechActive ? 'text-red-400' : 'text-zinc-500'} />
-                  Queue Free
-                </button>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={onToggleBtw}
-                  className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border py-2.5 font-mono transition active:scale-95 ${
-                    isBtwMode
-                      ? 'border-red-700 bg-black text-red-400'
-                      : 'border-zinc-900 bg-black text-zinc-500 hover:border-zinc-700'
-                  }`}
-                >
-                  <span className="text-[11px] font-black">/btw</span>
-                  <span className="text-[9px] uppercase tracking-wider">{isBtwMode ? 'ON' : 'OFF'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onToggleDictate}
-                  className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border py-2.5 font-mono transition active:scale-95 ${
-                    isDictateMode
-                      ? 'border-red-700 bg-black text-red-400'
-                      : 'border-zinc-900 bg-black text-zinc-500 hover:border-zinc-700'
-                  }`}
-                >
-                  <span className="text-[11px] font-black">--dictate</span>
-                  <span className="text-[9px] uppercase tracking-wider">{isDictateMode ? 'ON' : 'OFF'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onResend}
-                  disabled={keysDisabled}
-                  className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border py-2.5 font-mono transition active:scale-95 ${
-                    keysDisabled
-                      ? 'cursor-not-allowed border-zinc-900 bg-black text-zinc-700 opacity-50'
-                      : 'border-zinc-900 bg-black text-zinc-400 hover:border-zinc-700'
-                  }`}
-                >
-                  <RotateCcw size={13} className="text-zinc-400" />
-                  <span className="text-[9px] uppercase tracking-wider">Resend</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Section B — Terminal & Desktop Virtual Keys */}
-            <div className="pb-4">
-              <h3 className="pb-2 text-[9px] font-mono uppercase tracking-widest text-zinc-600">
-                Terminal Keys
-              </h3>
-              <div className="grid grid-cols-4 gap-2">
-                {PRIMARY_KEYS.map(renderKey)}
-                {EXTENDED_KEYS.map(renderKey)}
-              </div>
-              {keysDisabled && (
-                <p className="pt-1.5 text-[9px] font-mono text-zinc-600">
-                  {!connected ? 'Daemon offline — keys unavailable' : 'Client disabled by daemon'}
-                </p>
-              )}
-            </div>
-
-            {/* Section C — Speak via Daemon (SPEAK:) */}
-            <div className="pb-4">
-              <h3 className="pb-2 text-[9px] font-mono uppercase tracking-widest text-zinc-600">
-                Speak via Daemon
-              </h3>
-              <form onSubmit={handleSpeakSubmit} className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={speakInput}
-                  onChange={(e) => setSpeakInput(e.target.value)}
-                  placeholder="Text to speak on desktop..."
-                  className="min-w-0 flex-1 rounded-xl border border-zinc-900 bg-black px-3 py-2 text-xs font-mono text-zinc-200 outline-none placeholder:text-zinc-700 focus:border-red-900/60"
-                />
-                <button
-                  type="submit"
-                  disabled={!connected || !speakInput.trim()}
-                  className={`flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-2 font-mono text-[11px] font-semibold uppercase tracking-wider transition active:scale-95 ${
-                    !connected || !speakInput.trim()
-                      ? 'cursor-not-allowed border-zinc-900 bg-black text-zinc-700 opacity-50'
-                      : 'border-zinc-800 bg-black text-red-400 hover:border-red-900'
-                  }`}
-                >
-                  <Play size={12} />
-                  Speak
-                </button>
-              </form>
-            </div>
-
-            {/* Section D — Compact Live Daemon Status Strip */}
-            <div className="rounded-2xl border border-zinc-900 bg-black p-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
-                  <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      connected ? 'bg-emerald-400' : 'bg-red-500'
-                    }`}
-                  />
-                  <span className="truncate text-[10px] font-mono uppercase tracking-wider text-zinc-300">
-                    {statusLabel}
-                  </span>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
+            <div className="space-y-4">
+              {/* Section A — Speech & Delivery Modes */}
+              <section>
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={onRefreshStatus}
-                    aria-label="Refresh daemon status"
-                    className="rounded-lg border border-zinc-900 bg-black p-1.5 text-zinc-500 transition hover:text-zinc-200 active:scale-95"
+                    onClick={onStopTts}
+                    className={`voicy-control flex min-h-[40px] items-center justify-center gap-2 rounded-xl border text-xs font-semibold transition active:scale-95 ${
+                      speechActive
+                        ? 'border-red-500/45 bg-red-500/10 text-red-400'
+                        : 'border-white/[0.08] bg-black text-zinc-200 hover:border-zinc-700'
+                    }`}
                   >
-                    <RefreshCw size={12} />
+                    <Square
+                      size={14}
+                      className={speechActive ? 'fill-red-400 text-red-400' : 'text-zinc-400'}
+                    />
+                    Stop
                   </button>
                   <button
                     type="button"
-                    onClick={onOpenSettings}
-                    className="flex items-center gap-1 rounded-lg border border-zinc-900 bg-black px-2 py-1.5 font-mono text-[10px] uppercase tracking-wider text-zinc-400 transition hover:text-zinc-100 active:scale-95"
+                    onClick={onQueueFree}
+                    className={`voicy-control flex min-h-[40px] items-center justify-center gap-2 rounded-xl border text-xs font-semibold transition active:scale-95 ${
+                      speechActive
+                        ? 'border-red-500/45 bg-red-500/10 text-red-400'
+                        : 'border-white/[0.08] bg-black text-zinc-200 hover:border-zinc-700'
+                    }`}
                   >
-                    <Settings size={12} />
-                    Settings
+                    <VolumeX
+                      size={14}
+                      className={speechActive ? 'text-red-400' : 'text-zinc-400'}
+                    />
+                    Queue Free
                   </button>
                 </div>
-              </div>
 
-              <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                <span className="rounded-md border border-zinc-900 bg-black px-2 py-0.5 text-[9px] font-mono uppercase tracking-wider text-zinc-500">
-                  Whisper: {daemonStatus?.whisper_model || '—'}
-                </span>
-                <span
-                  className={`rounded-md border px-2 py-0.5 text-[9px] font-mono uppercase tracking-wider ${
-                    clientModeEnabled
-                      ? 'border-emerald-900/70 bg-black text-emerald-400'
-                      : 'border-zinc-900 bg-black text-zinc-500'
-                  }`}
-                >
-                  Client {clientModeEnabled ? 'ON' : 'OFF'}
-                </span>
-                {daemonStatus?.tts_model && (
-                  <span className="rounded-md border border-zinc-900 bg-black px-2 py-0.5 text-[9px] font-mono uppercase tracking-wider text-zinc-500">
-                    TTS: {daemonStatus.tts_model}
-                  </span>
+                <div className="grid grid-cols-2 gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={onToggleBtw}
+                    className={`voicy-control flex min-h-[44px] items-center justify-center rounded-xl border text-xs font-mono font-semibold transition active:scale-95 ${
+                      isBtwMode
+                        ? 'border-red-500/50 bg-red-500/10 text-red-400'
+                        : 'border-white/[0.08] bg-black text-zinc-300 hover:border-zinc-700'
+                    }`}
+                  >
+                    /btw
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onResend}
+                    disabled={keysDisabled}
+                    className={`voicy-control flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border text-xs font-medium transition active:scale-95 ${
+                      keysDisabled
+                        ? 'cursor-not-allowed border-white/[0.06] bg-black text-zinc-600 opacity-50'
+                        : 'border-white/[0.08] bg-black text-zinc-200 hover:border-zinc-700'
+                    }`}
+                  >
+                    <RotateCcw size={14} className="text-zinc-400" />
+                    <span>Resend</span>
+                  </button>
+                </div>
+              </section>
+
+              {/* Section B — Terminal Keys */}
+              <section>
+                <div className="flex items-center justify-between pb-2">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                    Keys
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowMoreKeys((prev) => !prev)}
+                    className="text-[11px] font-medium text-zinc-400 hover:text-zinc-200 transition"
+                  >
+                    {showMoreKeys ? 'Fewer keys' : 'More keys'}
+                  </button>
+                </div>
+
+                {connected && !clientEnabled && (
+                  <div className="mb-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+                    Client disabled
+                  </div>
                 )}
-              </div>
+
+                <div className="grid grid-cols-4 gap-2">{PRIMARY_KEYS.map((d) => renderKey(d, true))}</div>
+
+                {showMoreKeys && (
+                  <div className="mt-2 grid grid-cols-4 gap-2">
+                    {EXTENDED_KEYS.map((d) => renderKey(d, false))}
+                  </div>
+                )}
+              </section>
+
+              {/* Section C — Speak */}
+              <section>
+                <h3 className="pb-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Speak
+                </h3>
+                <form onSubmit={handleSpeakSubmit} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={speakInput}
+                    onChange={(e) => setSpeakInput(e.target.value)}
+                    placeholder="Speak text..."
+                    className="min-h-[42px] min-w-0 flex-1 rounded-xl border border-white/[0.08] bg-black px-3 text-xs text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-red-500/60"
+                  />
+                  <button
+                    type="submit"
+                    disabled={speakDisabled}
+                    className={`flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition active:scale-95 ${
+                      speakDisabled
+                        ? 'cursor-not-allowed bg-zinc-900 text-zinc-500'
+                        : 'bg-red-600 text-white shadow-[0_6px_18px_rgba(239,68,68,0.28)] hover:bg-red-500'
+                    }`}
+                  >
+                    <Play size={14} />
+                    Speak
+                  </button>
+                </form>
+              </section>
             </div>
           </div>
         </div>

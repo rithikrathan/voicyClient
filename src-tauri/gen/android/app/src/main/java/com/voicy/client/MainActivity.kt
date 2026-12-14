@@ -4,13 +4,18 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.KeyEvent
+import android.view.View
 import android.webkit.WebSettings
 import android.webkit.WebView
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
   private var voicyBridge: VoicyBridge? = null
@@ -23,8 +28,28 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    enableEdgeToEdge()
+    enableEdgeToEdge(
+      statusBarStyle = SystemBarStyle.dark(Color.BLACK),
+      navigationBarStyle = SystemBarStyle.dark(Color.BLACK)
+    )
     super.onCreate(savedInstanceState)
+
+    val contentView = findViewById<View>(android.R.id.content)
+    window.decorView.setBackgroundColor(Color.BLACK)
+    contentView.setBackgroundColor(Color.BLACK)
+    ViewCompat.setOnApplyWindowInsetsListener(contentView) { view, windowInsets ->
+      val bars = windowInsets.getInsets(
+        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+      )
+      val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+      view.setPadding(
+        bars.left,
+        bars.top,
+        bars.right,
+        maxOf(bars.bottom, ime.bottom)
+      )
+      WindowInsetsCompat.CONSUMED
+    }
 
     val filter = IntentFilter().apply {
       addAction("com.voicy.client.LOAD_MODEL")
@@ -103,6 +128,8 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     webViewRef = webView
+    webView.setBackgroundColor(Color.BLACK)
+    ViewCompat.requestApplyInsets(findViewById(android.R.id.content))
     try {
       webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
     } catch (e: Throwable) {

@@ -74,7 +74,7 @@ export interface DaemonClientApi {
   deliverText: (params: DeliverTextParams) => boolean;
   sendKey: (params: SendKeyParams) => boolean;
   /** Re-deliver the daemon's last delivered text (`__VOICY_RESEND__`). */
-  resend: () => boolean;
+  resend: (params?: { isDictate?: boolean; slot?: number; target?: string }) => boolean;
   sendClientState: (state: ClientStateValue) => void;
   setTtsRouting: (routeToPhone: boolean) => void;
   stopDaemonTts: () => Promise<ActionResultMessage>;
@@ -410,7 +410,16 @@ export function useDaemonSocket(options: UseDaemonSocketOptions): DaemonClientAp
     [sendRaw],
   );
 
-  const resend = useCallback((): boolean => deliverText({ text: RESEND_TOKEN }), [deliverText]);
+  const resend = useCallback(
+    (params?: { isDictate?: boolean; slot?: number; target?: string }): boolean =>
+      deliverText({
+        text: RESEND_TOKEN,
+        isDictate: params?.isDictate,
+        slot: params?.slot,
+        target: params?.target,
+      }),
+    [deliverText],
+  );
 
   const sendClientState = useCallback(
     (state: ClientStateValue) => {
@@ -530,7 +539,7 @@ export function useDaemonSocket(options: UseDaemonSocketOptions): DaemonClientAp
 
   const setModel = useCallback(
     async (name: string): Promise<ActionResultMessage> => {
-      const result = await sendAction('set_model', { name });
+      const result = await sendAction('set_model', { name }, 32000);
       if (result.success) await fetchModels();
       return result;
     },
