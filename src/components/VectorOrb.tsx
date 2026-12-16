@@ -129,7 +129,7 @@ export const VectorOrb: React.FC<VectorOrbProps> = ({
 
       const centerX = width / 2;
       const centerY = height / 2;
-      const R = Math.min(width, height) * (scaleMode === 'full' ? 0.44 : 0.36);
+      const R = Math.min(width, height) * (scaleMode === 'full' ? 0.44 : 0.46);
 
       // Proportional shrinking keeps the orb crisp inside the record button.
       const orbScale = Math.max(0.42, Math.min(1.0, R / REF_RADIUS));

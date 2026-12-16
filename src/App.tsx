@@ -926,10 +926,12 @@ export default function App() {
                 }`}
               >
                 <div
-                  className={`p-3 rounded-full border transition-colors ${
-                    isSendPopupArmed
-                      ? 'bg-black border-red-500 text-red-400 shadow-[0_0_20px_rgba(239,68,68,0.45)] animate-bounce'
-                      : 'bg-black border-zinc-700 text-zinc-400'
+                  className={`p-3 rounded-full transition-all ${
+                    showSendPopup
+                      ? isSendPopupArmed
+                        ? 'border-2 border-dotted border-red-400 text-red-400 shadow-[0_0_20px_rgba(239,68,68,0.45)] animate-bounce'
+                        : 'border-2 border-dotted border-red-400/60 text-zinc-300'
+                      : 'text-zinc-400'
                   }`}
                 >
                   <Send size={22} />
@@ -945,11 +947,11 @@ export default function App() {
                 className="relative flex touch-none items-center justify-center"
               >
                 {isModelLoading ? (
-                  <div className="pointer-events-none absolute h-32 w-32 rounded-full border-2 border-red-500/20 border-t-red-500 animate-spin" />
+                  <div className="pointer-events-none absolute h-44 w-44 rounded-full border-2 border-red-500/20 border-t-red-500 animate-spin" />
                 ) : isRecording && !isDiscarding ? (
-                  <div className="pointer-events-none absolute h-32 w-32 rounded-full bg-red-600/20 animate-ping" />
+                  <div className="pointer-events-none absolute h-44 w-44 rounded-full bg-red-600/20 animate-ping" />
                 ) : (isTtsSpeaking || activeState === 'response') ? (
-                  <div className="pointer-events-none absolute h-36 w-36 rounded-full border border-red-500/40 animate-pulse" />
+                  <div className="pointer-events-none absolute h-48 w-48 rounded-full border border-red-500/40 animate-pulse" />
                 ) : null}
 
                 <button
@@ -971,12 +973,12 @@ export default function App() {
                           ? 'none'
                           : 'transform 150ms ease-out',
                   }}
-                  className={`relative z-10 flex h-28 w-28 cursor-pointer items-center justify-center overflow-hidden rounded-full border-2 shadow-2xl active:scale-95 ${
+                  className={`relative z-10 flex h-40 w-40 cursor-pointer items-center justify-center overflow-hidden rounded-full border shadow-2xl active:scale-95 ${
                     !clientEnabled || isModelLoading
-                      ? 'bg-black border-zinc-800 opacity-50 cursor-not-allowed'
+                      ? 'bg-black border-zinc-800/30 opacity-50 cursor-not-allowed'
                       : isRecording
-                        ? 'voicy-orb-rim bg-black border-red-500 shadow-[0_0_35px_rgba(239,68,68,0.55)] ring-4 ring-red-950/80'
-                        : 'voicy-orb-rim bg-black border-zinc-800 hover:border-red-900/60'
+                        ? 'voicy-orb-rim bg-black border-red-500/40 shadow-[0_0_35px_rgba(239,68,68,0.55)] ring-4 ring-red-950/60'
+                        : 'voicy-orb-rim bg-black border-zinc-800/40 hover:border-red-900/40'
                   }`}
                   aria-label="Record voice"
                 >
@@ -1000,10 +1002,12 @@ export default function App() {
                 }`}
               >
                 <div
-                  className={`p-3 rounded-full border transition-colors ${
-                    isDiscardPopupArmed
-                      ? 'bg-black border-red-500 text-red-400 shadow-[0_0_20px_rgba(239,68,68,0.45)] animate-bounce'
-                      : 'bg-black border-zinc-700 text-zinc-400'
+                  className={`p-3 rounded-full transition-all ${
+                    showDiscardPopup
+                      ? isDiscardPopupArmed
+                        ? 'border-2 border-dotted border-red-400 text-red-400 shadow-[0_0_20px_rgba(239,68,68,0.45)] animate-bounce'
+                        : 'border-2 border-dotted border-red-400/60 text-zinc-300'
+                      : 'text-zinc-400'
                   }`}
                 >
                   <Trash2 size={22} />

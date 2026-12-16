@@ -1,3 +1,6 @@
+import { useEffect, useRef, useState } from 'react';
+import { ChevronDown } from 'lucide-react';
+
 export interface TranscriptComposerProps {
   text: string;
   onChange: (value: string) => void;
@@ -12,6 +15,19 @@ export function TranscriptComposer({
   isRecording,
 }: TranscriptComposerProps) {
   const hasText = text.length > 0;
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [isOverflowing, setIsOverflowing] = useState(false);
+
+  useEffect(() => {
+    const checkOverflow = () => {
+      const el = textareaRef.current;
+      if (!el) return;
+      setIsOverflowing(el.scrollHeight > el.clientHeight + 2);
+    };
+    checkOverflow();
+    window.addEventListener('resize', checkOverflow);
+    return () => window.removeEventListener('resize', checkOverflow);
+  }, [text]);
 
   return (
     <div className="flex-1 min-h-0 flex flex-col px-4 sm:px-6 pt-3 pb-2">
@@ -37,6 +53,7 @@ export function TranscriptComposer({
         )}
 
         <textarea
+          ref={textareaRef}
           value={text}
           onChange={(e) => onChange(e.target.value)}
           placeholder=""
@@ -44,6 +61,11 @@ export function TranscriptComposer({
           spellCheck={false}
           className="relative z-10 w-full flex-1 min-h-0 bg-transparent border-0 outline-none focus:outline-none focus:ring-0 ring-0 resize-none text-zinc-100 text-[21px] leading-relaxed font-normal overflow-y-auto selection:bg-red-900/40 select-text caret-red-500"
         />
+        {isOverflowing && (
+          <div className="pointer-events-none absolute bottom-1 right-1 z-20 text-zinc-500/75 animate-pulse">
+            <ChevronDown size={16} />
+          </div>
+        )}
       </div>
     </div>
   );

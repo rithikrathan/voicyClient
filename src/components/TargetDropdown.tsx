@@ -107,10 +107,9 @@ export const TargetDropdown: React.FC<TargetDropdownProps> = ({
           </>
         )}
         {selection.kind === 'slot' && (
-          <>
-            <span className="shrink-0 font-semibold tabular-nums text-red-400">S{selection.slot}</span>
-            <span className="min-w-0 truncate">{slots[String(selection.slot)] || '—'}</span>
-          </>
+          <span className="min-w-0 truncate text-red-400 font-medium">
+            {slots[String(selection.slot)] || `Slot ${selection.slot}`}
+          </span>
         )}
         {selection.kind === 'dictate' && (
           <>
